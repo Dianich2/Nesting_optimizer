@@ -653,8 +653,6 @@ definitions:
         items:
           $ref: '#/definitions/dto.RunNestingPatternRequest'
         type: array
-      preview_id:
-        type: string
     type: object
   dto.RunNestingResponse:
     properties:
@@ -664,10 +662,6 @@ definitions:
         items:
           $ref: '#/definitions/dto.RunNestingPlacementResponse'
         type: array
-      preview_expires_at:
-        type: string
-      preview_id:
-        type: string
       unplaced:
         items:
           $ref: '#/definitions/dto.RunNestingUnplacedPatternResponse'
@@ -1868,9 +1862,8 @@ paths:
     post:
       consumes:
       - application/json
-      description: Run automatic nesting, or save the exact server-owned preview by
-        including preview_id and its original parameters. Writes are atomic and reject
-        stale source snapshots.
+      description: Calculate and save automatic nesting. Writes are atomic and reject
+        stale source snapshots. The JSON body must contain only documented fields.
       parameters:
       - description: Project ID
         in: path
@@ -1978,7 +1971,9 @@ paths:
         name: project_surface_id
         required: true
         type: integer
-      - description: 'Operation type: save (default) or preview'
+      - description: 'Operation type (default: save)'
+        enum:
+        - save
         in: query
         name: kind
         type: string
@@ -1990,6 +1985,10 @@ paths:
       responses:
         "204":
           description: No Content
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/httperror.ErrorResponse'
         "404":
           description: Not Found
       security:
@@ -2007,7 +2006,9 @@ paths:
         name: project_surface_id
         required: true
         type: integer
-      - description: 'Operation type: save (default) or preview'
+      - description: 'Operation type (default: save)'
+        enum:
+        - save
         in: query
         name: kind
         type: string
@@ -2023,48 +2024,6 @@ paths:
           description: OK
           schema:
             $ref: '#/definitions/dto.NestingOperationResponse'
-        "404":
-          description: Not Found
-          schema:
-            $ref: '#/definitions/httperror.ErrorResponse'
-      security:
-      - BearerAuth: []
-      summary: Read nesting operation status
-  /api/v1/projects/{project_id}/surfaces/{project_surface_id}/nesting/preview:
-    post:
-      consumes:
-      - application/json
-      description: Returns a server-owned preview_id valid for 15 minutes. Save it
-        using POST /nesting with the same parameters and preview_id. Retention is
-        bounded per user.
-      parameters:
-      - description: Project ID
-        in: path
-        name: project_id
-        required: true
-        type: integer
-      - description: Project surface ID
-        in: path
-        name: project_surface_id
-        required: true
-        type: integer
-      - description: Execution UUID for cancellation
-        in: header
-        name: Idempotency-Key
-        type: string
-      - description: Nesting Params
-        in: body
-        name: nestingParams
-        required: true
-        schema:
-          $ref: '#/definitions/dto.RunNestingRequest'
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/dto.RunNestingResponse'
         "400":
           description: Bad Request
           schema:
@@ -2073,21 +2032,9 @@ paths:
           description: Not Found
           schema:
             $ref: '#/definitions/httperror.ErrorResponse'
-        "408":
-          description: Request Timeout
-          schema:
-            $ref: '#/definitions/httperror.ErrorResponse'
-        "409":
-          description: Conflict
-          schema:
-            $ref: '#/definitions/httperror.ErrorResponse'
-        "503":
-          description: Service Unavailable
-          schema:
-            $ref: '#/definitions/httperror.ErrorResponse'
       security:
       - BearerAuth: []
-      summary: Calculate a nesting preview without writing placements
+      summary: Read nesting operation status
   /api/v1/projects/{project_id}/surfaces/{project_surface_id}/placements:
     get:
       description: List Placements

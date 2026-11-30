@@ -1554,7 +1554,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Run automatic nesting, or save the exact server-owned preview by including preview_id and its original parameters. Writes are atomic and reject stale source snapshots.",
+                "description": "Calculate and save automatic nesting. Writes are atomic and reject stale source snapshots. The JSON body must contain only documented fields.",
                 "consumes": [
                     "application/json"
                 ],
@@ -1727,8 +1727,11 @@ const docTemplate = `{
                         "required": true
                     },
                     {
+                        "enum": [
+                            "save"
+                        ],
                         "type": "string",
-                        "description": "Operation type: save (default) or preview",
+                        "description": "Operation type (default: save)",
                         "name": "kind",
                         "in": "query"
                     },
@@ -1745,6 +1748,12 @@ const docTemplate = `{
                         "description": "OK",
                         "schema": {
                             "$ref": "#/definitions/dto.NestingOperationResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.ErrorResponse"
                         }
                     },
                     "404": {
@@ -1778,8 +1787,11 @@ const docTemplate = `{
                         "required": true
                     },
                     {
+                        "enum": [
+                            "save"
+                        ],
                         "type": "string",
-                        "description": "Operation type: save (default) or preview",
+                        "description": "Operation type (default: save)",
                         "name": "kind",
                         "in": "query"
                     },
@@ -1795,65 +1807,6 @@ const docTemplate = `{
                     "204": {
                         "description": "No Content"
                     },
-                    "404": {
-                        "description": "Not Found"
-                    }
-                }
-            }
-        },
-        "/api/v1/projects/{project_id}/surfaces/{project_surface_id}/nesting/preview": {
-            "post": {
-                "security": [
-                    {
-                        "BearerAuth": []
-                    }
-                ],
-                "description": "Returns a server-owned preview_id valid for 15 minutes. Save it using POST /nesting with the same parameters and preview_id. Retention is bounded per user.",
-                "consumes": [
-                    "application/json"
-                ],
-                "produces": [
-                    "application/json"
-                ],
-                "summary": "Calculate a nesting preview without writing placements",
-                "parameters": [
-                    {
-                        "type": "integer",
-                        "description": "Project ID",
-                        "name": "project_id",
-                        "in": "path",
-                        "required": true
-                    },
-                    {
-                        "type": "integer",
-                        "description": "Project surface ID",
-                        "name": "project_surface_id",
-                        "in": "path",
-                        "required": true
-                    },
-                    {
-                        "type": "string",
-                        "description": "Execution UUID for cancellation",
-                        "name": "Idempotency-Key",
-                        "in": "header"
-                    },
-                    {
-                        "description": "Nesting Params",
-                        "name": "nestingParams",
-                        "in": "body",
-                        "required": true,
-                        "schema": {
-                            "$ref": "#/definitions/dto.RunNestingRequest"
-                        }
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "$ref": "#/definitions/dto.RunNestingResponse"
-                        }
-                    },
                     "400": {
                         "description": "Bad Request",
                         "schema": {
@@ -1861,28 +1814,7 @@ const docTemplate = `{
                         }
                     },
                     "404": {
-                        "description": "Not Found",
-                        "schema": {
-                            "$ref": "#/definitions/httperror.ErrorResponse"
-                        }
-                    },
-                    "408": {
-                        "description": "Request Timeout",
-                        "schema": {
-                            "$ref": "#/definitions/httperror.ErrorResponse"
-                        }
-                    },
-                    "409": {
-                        "description": "Conflict",
-                        "schema": {
-                            "$ref": "#/definitions/httperror.ErrorResponse"
-                        }
-                    },
-                    "503": {
-                        "description": "Service Unavailable",
-                        "schema": {
-                            "$ref": "#/definitions/httperror.ErrorResponse"
-                        }
+                        "description": "Not Found"
                     }
                 }
             }
@@ -3572,9 +3504,6 @@ const docTemplate = `{
                     "items": {
                         "$ref": "#/definitions/dto.RunNestingPatternRequest"
                     }
-                },
-                "preview_id": {
-                    "type": "string"
                 }
             }
         },
@@ -3589,12 +3518,6 @@ const docTemplate = `{
                     "items": {
                         "$ref": "#/definitions/dto.RunNestingPlacementResponse"
                     }
-                },
-                "preview_expires_at": {
-                    "type": "string"
-                },
-                "preview_id": {
-                    "type": "string"
                 },
                 "unplaced": {
                     "type": "array",

@@ -15,7 +15,6 @@ import (
 const nestingDeadline = nestingusecase.ExecutionTimeout
 
 type nestingExecution struct {
-	preview                      bool
 	userID, projectID, surfaceID int64
 	key                          string
 }
@@ -95,12 +94,21 @@ func parseExecutionKey(raw string) (string, error) {
 	return key.String(), nil
 }
 
+func validateNestingOperationKind(c fiber.Ctx) error {
+	kinds := c.Request().URI().QueryArgs().PeekMulti("kind")
+	if len(kinds) > 1 || (len(kinds) == 1 && len(kinds[0]) != 0 && string(kinds[0]) != "save") {
+		return apperror.Validation("invalid operation kind")
+	}
+	return nil
+}
+
 // @Summary Cancel an active nesting calculation
 // @Param project_id path int true "Project ID"
 // @Param project_surface_id path int true "Project surface ID"
-// @Param kind query string false "Operation type: save (default) or preview"
+// @Param kind query string false "Operation type (default: save)" Enums(save)
 // @Param operation_key path string true "Execution UUID"
 // @Success 204
+// @Failure 400 {object} httperror.ErrorResponse
 // @Failure 404
 // @Security BearerAuth
 // @Router /api/v1/projects/{project_id}/surfaces/{project_surface_id}/nesting/operations/{operation_key} [delete]
@@ -121,13 +129,10 @@ func (h *NestingHandler) Cancel(c fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	cancel := h.runNestingUseCase.CancelOperation
-	if c.Query("kind") == "preview" {
-		cancel = h.runNestingUseCase.CancelPreviewOperation
-	} else if c.Query("kind") != "" && c.Query("kind") != "save" {
-		return apperror.Validation("invalid operation kind")
+	if err := validateNestingOperationKind(c); err != nil {
+		return httperror.Handle(c, err)
 	}
-	cancelled, err := cancel(c.Context(), userID, projectID, surfaceID, key)
+	cancelled, err := h.runNestingUseCase.CancelOperation(c.Context(), userID, projectID, surfaceID, key)
 	if err != nil {
 		return httperror.Handle(c, err)
 	}

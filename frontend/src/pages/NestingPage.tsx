@@ -17,8 +17,8 @@ import {
     runNesting,
     reconcileSavedNesting,
 } from '../features/nesting/runNesting'
-import type { PendingNesting } from '../features/nesting/runNesting'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import type { PendingNesting, PendingSave } from '../features/nesting/runNesting'
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { useAuth } from '../features/auth/useAuth'
 import { getApiErrorMessage } from '../shared/api/errorMessages'
@@ -41,7 +41,7 @@ const algorithms = {
     hybrid: 'Гибридный',
 }
 
-function ExecutionProgress({ request, saving }: { request?: NestingRequest; saving: boolean }) {
+function ExecutionProgress({ request }: { request?: NestingRequest }) {
     const [started] = useState(() => Date.now())
     const [now, setNow] = useState(started)
     useEffect(() => {
@@ -53,9 +53,7 @@ function ExecutionProgress({ request, saving }: { request?: NestingRequest; savi
             {request
                 ? `${algorithms[request.algorithm as keyof typeof algorithms] ?? request.algorithm} · запрошено ${request.patterns.reduce((n, p) => n + p.quantity, 0)} · `
                 : ''}
-            {saving
-                ? 'Сохраняется показанный результат без повторного расчёта'
-                : `Прошло ${Math.floor((now - started) / 1000)} с · предел расчёта 120 с`}
+            {`Прошло ${Math.floor((now - started) / 1000)} с · предел расчёта 120 с`}
         </span>
     )
 }
@@ -91,7 +89,7 @@ type ManualDraft = {
 type WorkspaceActivity =
     | { kind: 'idle' | 'loading' | 'manual' | 'syncing' | 'recovering' }
     | {
-          kind: 'calculating_saved' | 'saving_preview'
+          kind: 'calculating_saved'
           key: string
           cancelling: boolean
       }
@@ -112,6 +110,8 @@ function Workspace({
     const [operation, setOperation] = useState(() =>
         readPendingNesting(storageKey, userId, projectId, surfaceId),
     )
+    const [statusOnlyUnknown, setStatusOnlyUnknown] = useState(false)
+    const [dismissPending, setDismissPending] = useState(false)
     const [surfaceList, setSurfaceList] = useState<ProjectSurface[]>([])
     const [projectName, setProjectName] = useState('')
     const [surface, setSurface] = useState<ProjectSurface | null>(null)
@@ -191,6 +191,13 @@ function Workspace({
     const [result, setResult] = useState<NestingResult | null>(null)
     const [resultAlgorithm, setResultAlgorithm] = useState('')
     const [responseSeconds, setResponseSeconds] = useState<number | null>(null)
+    const checkedInitialStatus = useRef(false)
+    const checkInitialStatus = useEffectEvent(() => {
+        if (operation?.statusOnly && !checkedInitialStatus.current) {
+            checkedInitialStatus.current = true
+            void checkOperation(operation)
+        }
+    })
     useEffect(() => {
         let active = true
         async function load() {
@@ -235,6 +242,7 @@ function Workspace({
                 if (active) {
                     pending.current = false
                     setActivity({ kind: 'idle' })
+                    checkInitialStatus()
                 }
             }
         }
@@ -426,7 +434,7 @@ function Workspace({
         )
         if (outcome.error) setError(getApiErrorMessage(outcome.error))
     }
-    async function run(request: NestingRequest, rethrow = false, retry?: PendingNesting) {
+    async function run(request: NestingRequest, rethrow = false, retry?: PendingSave) {
         await mutate(async () => {
             if ((refreshRequired || operation) && !retry) return
             if (retry && !isPendingSaveScope(retry, userId, projectId, surfaceId)) return
@@ -443,7 +451,7 @@ function Workspace({
             sessionStorage.setItem(storageKey, JSON.stringify(current))
             setOperation(current)
             setActivity({
-                kind: current.request.preview_id ? 'saving_preview' : 'calculating_saved',
+                kind: 'calculating_saved',
                 key: current.key,
                 cancelling: false,
             })
@@ -476,7 +484,7 @@ function Workspace({
             finishSavedOutcome(status, clearOperation)
         }, rethrow)
     }
-    async function checkOperation(current: PendingNesting) {
+    async function checkOperation(current: PendingNesting, dismissUnknown = false) {
         await mutate(
             async () => {
                 if (!isPendingSaveScope(current, userId, projectId, surfaceId)) return
@@ -492,17 +500,43 @@ function Workspace({
                         setOperation({ ...current, confirmed: true })
                         setActivity({ kind: 'syncing' })
                         setResult(response)
-                        setResultAlgorithm(current.request.algorithm)
+                        setResultAlgorithm(
+                            current.statusOnly ? (current.algorithm ?? '') : current.request.algorithm,
+                        )
                         setHistory({ undo: [], redo: [] })
                         setHistoryRevision((value) => value + 1)
                         setSelected(null)
                     },
                     setPlacements,
                 )
-                finishSavedOutcome(outcome, () => {
+                const clearOperation = () => {
                     sessionStorage.removeItem(storageKey)
                     setOperation(null)
-                })
+                    setDismissPending(false)
+                }
+                if (current.statusOnly && outcome.status === 'unknown') {
+                    const noOperation = !current.confirmed && outcome.operationStatus === 'unknown'
+                    setStatusOnlyUnknown(noOperation)
+                    setRefreshRequired(true)
+                    if (noOperation && dismissUnknown) {
+                        const saved = await authorizedRequest<{ items: Placement[] }>(
+                            `${base}/placements`,
+                            { signal: AbortSignal.timeout(10_000) },
+                        )
+                        setPlacements(saved.items)
+                        finishSavedOutcome({ status: 'synchronized' }, clearOperation)
+                        return
+                    }
+                    setSyncError(
+                        noOperation
+                            ? 'Сервер не нашёл операцию. Можно закрыть ожидание после повторной проверки и обновления раскладки.'
+                            : 'Проверьте статус прежнего сохранения ещё раз. Повтор этой операции недоступен.',
+                    )
+                    if (outcome.error) setError(getApiErrorMessage(outcome.error))
+                    return
+                }
+                setStatusOnlyUnknown(false)
+                finishSavedOutcome(outcome, clearOperation)
             },
             false,
             { kind: 'recovering' },
@@ -734,12 +768,14 @@ function Workspace({
                     <p>
                         {operation.confirmed
                             ? 'Раскрой сохранён. Ожидается синхронизация размещений.'
-                            : 'Ожидается подтверждение запуска раскроя.'}
+                            : operation.statusOnly
+                              ? 'Ожидается подтверждение прежнего сохранения раскроя.'
+                              : 'Ожидается подтверждение запуска раскроя.'}
                     </p>
                     <button disabled={busy} onClick={() => void checkOperation(operation)}>
                         Проверить статус
                     </button>
-                    {!operation.confirmed && (
+                    {!operation.confirmed && !operation.statusOnly && (
                         <button
                             disabled={busy}
                             onClick={() =>
@@ -757,12 +793,17 @@ function Workspace({
                             Запросить отмену сохранения
                         </button>
                     )}
-                    {operation.kind !== 'preview' && (
+                    {!operation.statusOnly && (
                         <button
                             disabled={busy}
                             onClick={() => void run(operation.request, false, operation)}
                         >
                             Повторить тот же запуск
+                        </button>
+                    )}
+                    {operation.statusOnly && statusOnlyUnknown && (
+                        <button disabled={busy} onClick={() => setDismissPending(true)}>
+                            Закрыть ожидание
                         </button>
                     )}
                 </div>
@@ -810,9 +851,7 @@ function Workspace({
                         <span role="status">
                             {cancelling
                                 ? 'Останавливаем расчёт…'
-                                : execution.kind === 'saving_preview'
-                                  ? 'Сохранение предпросмотра…'
-                                  : 'Расчёт с сохранением…'}
+                                : 'Расчёт с сохранением…'}
                         </span>
                         <button
                             className="nesting-button"
@@ -823,8 +862,7 @@ function Workspace({
                         </button>
                         <ExecutionProgress
                             key={execution.key}
-                            request={operation?.request}
-                            saving={execution.kind === 'saving_preview'}
+                            request={operation?.statusOnly ? undefined : operation?.request}
                         />
                     </>
                 ) : (
@@ -1177,6 +1215,16 @@ function Workspace({
                     pattern={patternPreview}
                     onClose={() => setPatternPreview(null)}
                 />
+            )}
+            {dismissPending && operation?.statusOnly && (
+                <ConfirmDialog
+                    title="Закрыть ожидание прежнего сохранения?"
+                    confirmLabel="Проверить и закрыть"
+                    onClose={() => setDismissPending(false)}
+                    onConfirm={() => checkOperation(operation, true)}
+                >
+                    <p>Статус операции и сохранённые размещения будут проверены ещё раз.</p>
+                </ConfirmDialog>
             )}
             {deleting && selectedPlacement && selectedPlacement.id !== -1 && (
                 <ConfirmDialog

@@ -1,6 +1,9 @@
 package handler
 
 import (
+	"bytes"
+	"encoding/json"
+	"io"
 	"server_nesting_optimizer/internal/transport/http/dto"
 	httperror "server_nesting_optimizer/internal/transport/http/errors"
 	"server_nesting_optimizer/internal/transport/http/mapper"
@@ -25,7 +28,7 @@ func NewNestingHandler(
 
 // godoc: RunNesting godoc
 // @Summary Run automatic nesting
-// @Description Run automatic nesting, or save the exact server-owned preview by including preview_id and its original parameters. Writes are atomic and reject stale source snapshots.
+// @Description Calculate and save automatic nesting. Writes are atomic and reject stale source snapshots. The JSON body must contain only documented fields.
 // @Accept json
 // @Produce json
 // @Param project_id path int true "Project ID"
@@ -44,30 +47,6 @@ func NewNestingHandler(
 // @Security BearerAuth
 // @Router /api/v1/projects/{project_id}/surfaces/{project_surface_id}/nesting [post]
 func (h *NestingHandler) Run(c fiber.Ctx) error {
-	return h.run(c, false)
-}
-
-// @Summary Calculate a nesting preview without writing placements
-// @Description Returns a server-owned preview_id valid for 15 minutes. Save it using POST /nesting with the same parameters and preview_id. Retention is bounded per user.
-// @Accept json
-// @Produce json
-// @Param project_id path int true "Project ID"
-// @Param project_surface_id path int true "Project surface ID"
-// @Param Idempotency-Key header string false "Execution UUID for cancellation"
-// @Param nestingParams body dto.RunNestingRequest true "Nesting Params"
-// @Success 200 {object} dto.RunNestingResponse
-// @Failure 400 {object} httperror.ErrorResponse
-// @Failure 404 {object} httperror.ErrorResponse
-// @Failure 408 {object} httperror.ErrorResponse
-// @Failure 409 {object} httperror.ErrorResponse
-// @Failure 503 {object} httperror.ErrorResponse
-// @Security BearerAuth
-// @Router /api/v1/projects/{project_id}/surfaces/{project_surface_id}/nesting/preview [post]
-func (h *NestingHandler) Preview(c fiber.Ctx) error {
-	return h.run(c, true)
-}
-
-func (h *NestingHandler) run(c fiber.Ctx, preview bool) error {
 	projectID, err := getIDFromPath(c, "project_id")
 	if err != nil {
 		return err
@@ -83,14 +62,15 @@ func (h *NestingHandler) run(c fiber.Ctx, preview bool) error {
 		return err
 	}
 
-	var req dto.RunNestingRequest
-	err = parseBody(c, &req)
-	if err != nil {
-		return err
+	var req *dto.RunNestingRequest
+	decoder := json.NewDecoder(bytes.NewReader(c.Body()))
+	decoder.DisallowUnknownFields()
+	if err = decoder.Decode(&req); err != nil || req == nil || decoder.Decode(new(json.RawMessage)) != io.EOF {
+		return httperror.Handle(c, apperror.Validation("invalid nesting request body"))
 	}
 
 	inputRunNestingUseCase := mapper.ToRunNestingInput(
-		req,
+		*req,
 		userID,
 		projectID,
 		projectSurfaceID,
@@ -100,17 +80,10 @@ func (h *NestingHandler) run(c fiber.Ctx, preview bool) error {
 	if err != nil {
 		return err
 	}
-	executionKey := nestingExecution{userID: userID, projectID: projectID, surfaceID: projectSurfaceID, key: key, preview: preview}
+	executionKey := nestingExecution{userID: userID, projectID: projectID, surfaceID: projectSurfaceID, key: key}
 	ctx, finish := h.executions.begin(c.Context(), executionKey)
 	defer finish()
-	var outputRunNestingUseCase nestingusecase.RunNestingOutput
-	if preview && key != "" {
-		outputRunNestingUseCase, err = h.runNestingUseCase.PreviewWithKey(ctx, inputRunNestingUseCase, key)
-	} else if preview {
-		outputRunNestingUseCase, err = h.runNestingUseCase.Preview(ctx, inputRunNestingUseCase)
-	} else {
-		outputRunNestingUseCase, err = h.runNestingUseCase.ExecuteWithKey(ctx, inputRunNestingUseCase, key)
-	}
+	outputRunNestingUseCase, err := h.runNestingUseCase.ExecuteWithKey(ctx, inputRunNestingUseCase, key)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nestingResponseError(c, ctx, err)
@@ -127,9 +100,10 @@ func (h *NestingHandler) run(c fiber.Ctx, preview bool) error {
 // @Produce json
 // @Param project_id path int true "Project ID"
 // @Param project_surface_id path int true "Project surface ID"
-// @Param kind query string false "Operation type: save (default) or preview"
+// @Param kind query string false "Operation type (default: save)" Enums(save)
 // @Param operation_key path string true "Idempotency UUID"
 // @Success 200 {object} dto.NestingOperationResponse
+// @Failure 400 {object} httperror.ErrorResponse
 // @Failure 404 {object} httperror.ErrorResponse
 // @Security BearerAuth
 // @Router /api/v1/projects/{project_id}/surfaces/{project_surface_id}/nesting/operations/{operation_key} [get]
@@ -146,13 +120,10 @@ func (h *NestingHandler) GetOperation(c fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	read := h.runNestingUseCase.GetOperation
-	if c.Query("kind") == "preview" {
-		read = h.runNestingUseCase.GetPreviewOperation
-	} else if c.Query("kind") != "" && c.Query("kind") != "save" {
-		return apperror.Validation("invalid operation kind")
+	if err := validateNestingOperationKind(c); err != nil {
+		return httperror.Handle(c, err)
 	}
-	status, err := read(c.Context(), userID, projectID, surfaceID, c.Params("operation_key"))
+	status, err := h.runNestingUseCase.GetOperation(c.Context(), userID, projectID, surfaceID, c.Params("operation_key"))
 	if err != nil {
 		return err
 	}

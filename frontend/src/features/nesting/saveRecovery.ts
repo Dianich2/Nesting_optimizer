@@ -36,7 +36,6 @@ export function isPendingSaveScope(
     surface: number,
 ) {
     return (
-        current.kind === undefined &&
         current.userId === owner &&
         current.projectId === project &&
         current.surfaceId === surface

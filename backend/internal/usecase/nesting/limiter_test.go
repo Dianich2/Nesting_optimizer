@@ -60,11 +60,41 @@ func TestComputeLimiterBoundsAndCancellation(t *testing.T) {
 }
 
 func TestLegacyNestingFingerprint(t *testing.T) {
-	input := RunNestingInput{Algorithm: optimizer.BaselineAlgorithm, UserID: 1, ProjectID: 1, ProjectSurfaceID: 1, Patterns: []RunNestingPatternInput{{ProjectPatternID: 1, Quantity: 1}}, AllowedRotations: []float64{0}}
-	old := []byte(`{"Algorithm":"baseline","UserID":1,"ProjectID":1,"ProjectSurfaceID":1,"Patterns":[{"ProjectPatternID":1,"Quantity":1}],"AllowedRotations":[0],"KeepExisting":false}`)
-	hash, err := Fingerprint(input)
-	if err != nil || hash != sha256.Sum256(old) {
-		t.Fatal("existing saved idempotency keys changed")
+	// Frozen JSON from the previous request shape, where an empty optional
+	// identifier was omitted. Use exact bytes because stored hashes depend on
+	// both the field order and rotation normalization.
+	for _, tc := range []struct {
+		name       string
+		input      RunNestingInput
+		legacyJSON string
+	}{
+		{
+			name: "replace with baseline",
+			input: RunNestingInput{
+				Algorithm: optimizer.BaselineAlgorithm, UserID: 1, ProjectID: 1, ProjectSurfaceID: 1,
+				Patterns: []RunNestingPatternInput{{ProjectPatternID: 1, Quantity: 1}}, AllowedRotations: []float64{0},
+			},
+			legacyJSON: `{"Algorithm":"baseline","UserID":1,"ProjectID":1,"ProjectSurfaceID":1,"Patterns":[{"ProjectPatternID":1,"Quantity":1}],"AllowedRotations":[0],"KeepExisting":false}`,
+		},
+		{
+			name: "keep placements and normalize rotations",
+			input: RunNestingInput{
+				Algorithm: optimizer.HybridAlgorithm, UserID: 17, ProjectID: 23, ProjectSurfaceID: 42,
+				Patterns:         []RunNestingPatternInput{{ProjectPatternID: 71, Quantity: 3}, {ProjectPatternID: 13, Quantity: 2}},
+				AllowedRotations: []float64{-90, 360, 270, 90.5}, KeepExisting: true,
+			},
+			legacyJSON: `{"Algorithm":"hybrid","UserID":17,"ProjectID":23,"ProjectSurfaceID":42,"Patterns":[{"ProjectPatternID":71,"Quantity":3},{"ProjectPatternID":13,"Quantity":2}],"AllowedRotations":[270,0,90.5],"KeepExisting":true}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hash, err := Fingerprint(tc.input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := sha256.Sum256([]byte(tc.legacyJSON)); hash != want {
+				t.Fatalf("existing saved idempotency hash changed: got %x, want %x", hash, want)
+			}
+		})
 	}
 }
 

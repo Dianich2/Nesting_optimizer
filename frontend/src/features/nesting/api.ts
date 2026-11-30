@@ -17,8 +17,6 @@ export interface Placement {
     updated_at: string
 }
 export interface NestingRequest {
-    // Legacy pending saves must retain their original payload until reconciled.
-    preview_id?: string
     algorithm: string
     patterns: { project_pattern_id: number; quantity: number }[]
     allowed_rotations: number[]

@@ -151,14 +151,13 @@ test('completed via status remains confirmed when placements fetch fails', async
     assert.equal(stored.confirmed, true)
     assert.equal(stored.key, pending.key)
 })
-test('legacy save scope survives storage; preview and foreign scopes cannot apply save results', () => {
+test('ordinary save scope survives storage and foreign scopes cannot apply save results', () => {
     for (const ids of [
         [2, 2, 3],
         [1, 3, 3],
         [1, 2, 4],
     ])
         assert.equal(isPendingSaveScope(pending, ...ids), false)
-    assert.equal(isPendingSaveScope({ ...pending, kind: 'preview' }, 1, 2, 3), false)
 
     const old = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage')
     try {

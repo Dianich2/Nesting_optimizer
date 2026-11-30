@@ -24,6 +24,9 @@ func Handle(
 	if errors.Is(err, fiber.ErrRequestEntityTooLarge) {
 		return c.Status(fiber.StatusRequestEntityTooLarge).JSON(NewErrorResponse(string(apperror.AppCodeValidation), "request body is too large", nil))
 	}
+	if errors.Is(err, fiber.ErrNotFound) {
+		return c.Status(fiber.StatusNotFound).JSON(NewErrorResponse(string(apperror.AppCodeNotFound), "route not found", nil))
+	}
 	appError, ok := apperror.As(err)
 	if !ok {
 		return writeInternalError(c)
@@ -42,7 +45,7 @@ func Handle(
 		status = fiber.StatusUnauthorized
 	case apperror.AppCodeForbidden:
 		status = fiber.StatusForbidden
-	case apperror.AppCodeNotFound, apperror.Code("preview_expired"):
+	case apperror.AppCodeNotFound:
 		status = fiber.StatusNotFound
 	case apperror.AppCodeTimeout:
 		status = fiber.StatusRequestTimeout

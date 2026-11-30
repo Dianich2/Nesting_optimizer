@@ -119,7 +119,7 @@ func TestStrictTopologyManualAndNestingAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A deliberately buggy optimizer returns the old illegal result. Validation
-	// must reject before publishing a preview, history or partial placements.
+	// must reject before publishing history or partial placements.
 	for _, keep := range []bool{false, true} {
 		result := original.Result
 		quantity := 2
@@ -137,39 +137,35 @@ func TestStrictTopologyManualAndNestingAPI(t *testing.T) {
 		testapp := fiber.New(fiber.Config{ErrorHandler: httperror.Handle})
 		testapp.Use(func(c fiber.Ctx) error { c.Locals(middleware.UserIDLocalKey, int64(1)); return c.Next() })
 		testapp.Post("/projects/:project_id/surfaces/:project_surface_id/nesting", h.Run)
-		testapp.Post("/projects/:project_id/surfaces/:project_surface_id/nesting/preview", h.Preview)
 		raw, _ := json.Marshal(dto.RunNestingRequest{Algorithm: string(opt.BaselineAlgorithm), Patterns: []dto.RunNestingPatternRequest{{ProjectPatternID: 1, Quantity: quantity}}, AllowedRotations: []float64{0, 90}, KeepExisting: keep})
-		for _, suffix := range []string{"", "/preview"} {
-			key := uuid.NewString()
-			for replay := 0; replay < 2; replay++ {
-				req := httptest.NewRequest("POST", "/projects/1/surfaces/1/nesting"+suffix, bytes.NewReader(raw))
-				req.Header.Set("Content-Type", "application/json")
-				req.Header.Set("Idempotency-Key", key)
-				res, e := testapp.Test(req, fiber.TestConfig{Timeout: 5 * time.Second})
-				if e != nil {
-					t.Fatal(e)
-				}
-				var failure struct {
-					Error struct {
-						Code string `json:"code"`
-					} `json:"error"`
-				}
-				decodeErr := json.NewDecoder(res.Body).Decode(&failure)
-				_ = res.Body.Close()
-				if decodeErr != nil || res.StatusCode != 500 || failure.Error.Code != "internal_error" {
-					t.Fatalf("invalid optimizer response: status%d code%s err%v", res.StatusCode, failure.Error.Code, decodeErr)
-				}
-				f.counts(t, 1, 0)
+		key := uuid.NewString()
+		for replay := 0; replay < 2; replay++ {
+			req := httptest.NewRequest("POST", "/projects/1/surfaces/1/nesting", bytes.NewReader(raw))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Idempotency-Key", key)
+			res, e := testapp.Test(req, fiber.TestConfig{Timeout: 5 * time.Second})
+			if e != nil {
+				t.Fatal(e)
 			}
+			var failure struct {
+				Error struct {
+					Code string `json:"code"`
+				} `json:"error"`
+			}
+			decodeErr := json.NewDecoder(res.Body).Decode(&failure)
+			_ = res.Body.Close()
+			if decodeErr != nil || res.StatusCode != 500 || failure.Error.Code != "internal_error" {
+				t.Fatalf("invalid optimizer response: status%d code%s err%v", res.StatusCode, failure.Error.Code, decodeErr)
+			}
+			f.counts(t, 1, 0)
 		}
-		if solver.calls.Load() != 2 {
+		if solver.calls.Load() != 1 {
 			t.Fatalf("failed replay recomputed: %d", solver.calls.Load())
 		}
-		var ready, completed int
-		requireProcessGet(t, f.db, &ready, "SELECT count(*) FROM nesting_previews")
-		requireProcessGet(t, f.db, &completed, "SELECT (SELECT count(*) FROM nesting_operations WHERE state='completed')+(SELECT count(*) FROM nesting_preview_operations WHERE state='completed')")
-		if ready != 0 || completed != 0 {
-			t.Fatalf("false completed/ready: %d/%d", completed, ready)
+		var completed int
+		requireProcessGet(t, f.db, &completed, "SELECT count(*) FROM nesting_operations WHERE state='completed'")
+		if completed != 0 {
+			t.Fatalf("false completed: %d", completed)
 		}
 	}
 	if _, err = f.db.Exec("DELETE FROM placements; UPDATE project_patterns SET geometry=ST_MakeEnvelope(0,0,2,2) WHERE id=1"); err != nil {

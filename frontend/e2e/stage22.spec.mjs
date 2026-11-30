@@ -20,7 +20,7 @@ test('stage22 editable numeric drafts reject invalid counts before POST', async 
     const quantity = page.getByRole('spinbutton', { name: 'Part 0', exact: true })
     let posts = 0
     page.on('request', (r) => {
-        if (r.method() === 'POST' && /\/nesting(?:\/preview)?$/.test(r.url())) posts++
+        if (r.method() === 'POST' && r.url().endsWith('/nesting')) posts++
     })
     for (const raw of ['-1', '1.5', '501']) {
         await replace(quantity, raw)

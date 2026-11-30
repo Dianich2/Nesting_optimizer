@@ -49,22 +49,19 @@ NESTING_TEST_DSN='postgres://postgres:PASSWORD@127.0.0.1:PORT/nesting_test?sslmo
 
 Мутации сериализуются по строке проекта только при чтении снимка и финальной записи. Вычисление выполняется между этими короткими фазами. Изменение геометрии или размещений приводит к HTTP 409 nesting_stale. Изменение независимой поверхности не инвалидирует расчёт.
 
-В API доступны реальная отмена, серверный deadline, durable-состояние операции и сохранение точного предпросмотра по preview_id. Контекст передаётся в управляемые циклы NFP. Отмена сторонних earcut/simplefeatures остаётся кооперативной между вызовами. Подробные лимиты и конфигурация приведены в README.
+В API доступны реальная отмена, серверный deadline, durable-состояние операции. Контекст передаётся в управляемые циклы NFP. Отмена сторонних earcut/simplefeatures остаётся кооперативной между вызовами. Подробные лимиты и конфигурация приведены в README.
 
-Дополнительные интеграционные тесты находятся в backend/internal/integration/nesting_lifecycle_test.go. Они проверяют единственное доступное соединение PostgreSQL во время заблокированного оптимизатора, независимые ручные записи, устаревшие поверхности/лекала/размещения, удаление проекта, конкурирующие финальные транзакции, одинаковые ключи, рестарт, отмену и timeout, сбой и отмену во время сохранения, точный preview, TTL и квоту, panic, бюджеты и совместимость старой миграции.
+Дополнительные интеграционные тесты находятся в backend/internal/integration/nesting_lifecycle_test.go. Они проверяют единственное доступное соединение PostgreSQL во время заблокированного оптимизатора, независимые ручные записи, устаревшие поверхности/лекала/размещения, удаление проекта, конкурирующие финальные транзакции, одинаковые ключи, рестарт, отмену и timeout, сбой и отмену во время сохранения, panic, бюджеты и совместимость старой миграции.
 
 Для targeted race-проверки выполните go test -race ./internal/usecase/nesting ./internal/transport/http/handler ./internal/geometry/nfp ./internal/nesting -run 'Test(LiveCancellation|CancellationDuringRealNFP|ComputeLimiter|DuplicateResponse|ExecutionSurvives|LegacyNestingFingerprint)'. Отдельная race-сборка интеграционных тестов требует CGO и совместимой libc тестовой среды.
 
 Для воспроизводимых измерений используйте BenchmarkReliabilityWorkloads и BenchmarkReliabilityNFPStages с -benchtime=1x -benchmem. Первая группа включает 10, 50 и 100 экземпляров прямоугольного и вогнутого лекала, Baseline и NFP Greedy, количество кандидатов и геометрическую проверку результата. Вторая отдельно измеряет триангуляцию, суммы Минковского, Union и hit NFP-кэша на выпуклом/вогнутом контуре и одном/двух отверстиях. Для всех пяти алгоритмов остаются BenchmarkOptimizers и BenchmarkOptimizersComparison.
 
-Ручная приёмка дополнительно включает изменение геометрии/размещений из второй вкладки во время расчёта, сохранение точного предпросмотра, повтор после потери ответа, истёкший предпросмотр и смену аккаунта при наличии незавершённой операции. Исходная пользовательская геометрия, на которой ранее наблюдалось зависание, по-прежнему нужна для отдельного воспроизведения.
+Ручная приёмка дополнительно включает изменение геометрии/размещений из второй вкладки во время расчёта, повтор после потери ответа, смену аккаунта при наличии незавершённой операции. Исходная пользовательская геометрия, на которой ранее наблюдалось зависание, по-прежнему нужна для отдельного воспроизведения.
 
-## Межпроцессный preview
+## Межпроцессные операции раскроя
 
-`TestPreviewHTTPKeySharesComputationAndSurvivesRestart` использует два независимых handler/usecase с общей PostgreSQL: один Optimize, одинаковый preview_id, конфликт параметров и replay после рестарта. `TestPreviewCrossInstanceCancellationAndLease` проверяет DELETE второго handler, чужого владельца, истечение lease и независимость UUID save/preview. `TestPreviewExpiryDoesNotRecompute` проверяет TTL, `TestPreviewCancelCommitRace` — однозначный итог отмены/COMMIT. Выполняйте также интеграцию с `-race`.
-
-Playwright теперь теряет реальный ответ preview POST, обновляет страницу, восстанавливает готовый preview через статус и сохраняет исходную геометрию без второго preview POST. Ручная проверка: тот же PostgreSQL и два API; POST preview через первый, GET/DELETE через второй с `?kind=preview`; затем повтор ключа и проверка неизменного preview_id. Не используйте рабочую БД.
-
+`TestRealProcessLifecycle` использует независимые OS-процессы с общей тестовой PostgreSQL. Он проверяет одинаковые ключи, потерю ответа после COMMIT, отмену из другого процесса, восстановление после рестарта, истечение lease и ошибки во время финальной записи. Для статуса и отмены используется обычный URL `/nesting/operations/{operation_key}`. Playwright проверяет восстановление сохранённой раскладки и повтор обычного POST с тем же ключом.
 
 ## Этапы 5–7: отдельные процессы и ограниченные эксперименты
 
@@ -87,7 +84,7 @@ go test -race -count=1 -timeout=20m ./internal/usecase/nesting ./internal/transp
 
 - `NESTING_GEOMETRY_EXPERIMENT=1`: `TestGeometryReliabilityExperiment`, timeout300s; 47case, включая ожидаемые короткие timeout на500. До/после — одинаковые seed/config, три пары. `scripts/summarize_geometry_experiment.py --input LOG_DIR --output OUT_DIR` проверяет шесть полных логов.
 - `NESTING_PROFILE_GEOMETRY=1`: `TestProfileOccupiedConcaveGeometry` с `-test.cpuprofile`/`-test.memprofile`; это реальные occupied Baseline50, не production throughput SLA.
-- `NESTING_OPERATIONAL_EXPERIMENT=1`: `TestOperationalGrowth`, timeout300s/context240s;10000 usecase операций, затем synthetic expired backlog. Запускать только при достаточном месте в выделенной test DB. Схемы сохраняются. `scripts/summarize_operational_growth.py LOG1 LOG2 LOG3 OUT.csv` отвергает неполные/failed логи.
+- `NESTING_OPERATIONAL_EXPERIMENT=1`: `TestOperationalGrowth`, timeout300s/context240s;5000 операций раскроя, затем synthetic expired backlog. Запускать только при достаточном месте в выделенной test DB. Схемы сохраняются. `scripts/summarize_operational_growth.py LOG1 LOG2 LOG3 OUT.csv` отвергает неполные/failed логи.
 
 `scripts/nesting_test_diagnostics.sql` выполняет только агрегированные read-only запросы с timeout2s; требует nesting_test и явно выбранную схему test_<digits> через search_path. Не переносить его на production отключением guard. Скрипт не выводит UUID/payload/JWT/DSN. Размер relation после DELETE не обязан уменьшаться.
 
@@ -104,7 +101,7 @@ Browser helper TestBrowserAcceptanceAPI по умолчанию SKIP. Explicit `
 
 Playwright требует NESTING_API_TARGET из проверенного readiness конкретного собственного PID; NESTING_E2E_PORT=5186 задаёт localhost frontend/baseURL, NESTING_E2E_STATS — test-only stats URL. E2E_CHROME задаёт установленный Chrome. Команда: `npm run test:e2e -- --workers=1 --trace=off`. Полный воспроизводимый запуск, настройки DB и cleanup описаны в stage10_automated_e2e_acceptance_report.md. Не подключать браузерные мутации к рабочему API.
 
-Новая матрица проверяет 1440/1366/390 и обе темы, SVG import/editor, manual Undo/Redo, radial preview/exact save с Optimize counter, reload, историю и содержимое SVG/JSON. Дополнительно: реальный second-tab stale, confirmed через reload при недоступных placements. Исправлены HTML pattern логина и сохранение контекста при отказе initial placements read. Human UX, другие browser engines, настоящий touch и исходный пользовательский SVG остаются отдельной приёмкой.
+Новая матрица проверяет 1440/1366/390 и обе темы, SVG import/editor, manual Undo/Redo, сохранение раскладки для радиального лекала с проверкой числа вычислений, reload, историю и содержимое SVG/JSON. Дополнительно: реальный second-tab stale, confirmed через reload при недоступных placements. Исправлены HTML pattern логина и сохранение контекста при отказе initial placements read. Human UX, другие browser engines, настоящий touch и исходный пользовательский SVG остаются отдельной приёмкой.
 
 ## История этапов 11–13
 

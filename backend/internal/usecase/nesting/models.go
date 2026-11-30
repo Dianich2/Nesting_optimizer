@@ -14,7 +14,6 @@ type RunNestingPatternInput struct {
 }
 
 type RunNestingInput struct {
-	PreviewID        string `json:",omitempty"`
 	Algorithm        nesting.Algorithm
 	UserID           int64
 	ProjectID        int64
@@ -37,9 +36,7 @@ type PlacementItem struct {
 }
 
 type RunNestingOutput struct {
-	PreviewID        string
-	PreviewExpiresAt time.Time
-	Placements       []PlacementItem
-	Unplaced         []nesting.UnplacedPattern
-	Metrics          nesting.Metrics
+	Placements []PlacementItem
+	Unplaced   []nesting.UnplacedPattern
+	Metrics    nesting.Metrics
 }

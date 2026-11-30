@@ -94,7 +94,7 @@ func applyAllMigrations(t *testing.T, scoped *sqlx.DB) {
 	}
 	var privateTables int
 	if err = scoped.Get(&privateTables, `SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
- WHERE n.nspname=current_schema() AND c.relkind='r' AND c.relname IN ('users','sessions','projects','surfaces','patterns','project_surfaces','project_patterns','placements','nesting_runs','nesting_operations','nesting_previews','nesting_preview_operations')`); err != nil || privateTables != 12 {
+ WHERE n.nspname=current_schema() AND c.relkind='r' AND c.relname IN ('users','sessions','projects','surfaces','patterns','project_surfaces','project_patterns','placements','nesting_runs','nesting_operations')`); err != nil || privateTables != 10 {
 		t.Fatal("refuse fixture writes: required tables are not in private test schema")
 	}
 
@@ -157,7 +157,6 @@ func TestProjectResourcesAPI(t *testing.T) {
 	app.Get("/projects/:project_id/surfaces/:project_surface_id/placements", pl.ListPlacements)
 	nh := handler.NewNestingHandler(deps.RunNestingUseCase)
 	app.Post("/projects/:project_id/surfaces/:project_surface_id/nesting", nh.Run)
-	app.Post("/projects/:project_id/surfaces/:project_surface_id/nesting/preview", nh.Preview)
 	app.Get("/projects/:project_id/surfaces/:project_surface_id/nesting/operations/:operation_key", nh.GetOperation)
 	app.Get("/projects/:project_id/surfaces/:project_surface_id/nesting/history", nh.History)
 	request := func(method, path, body string, operationKey ...string) (int, map[string]any) {
@@ -305,45 +304,37 @@ func TestProjectResourcesAPI(t *testing.T) {
 		simplefeatures.NewEngine(), cancelRegistry, postgres.NewNestingUnitOfWork(scoped, codec),
 	)
 	cancelRun.Transactions = scopedDB
-	cancelRun.PreviewOperations = postgres.NewPreviewOperationRepository(scopedDB)
 	cancelRun.Operations = postgres.NewNestingOperationRepository(scopedDB)
-	cancelRun.Previews = postgres.NewNestingPreviewRepository(scopedDB)
 	cancelHandler := handler.NewNestingHandler(cancelRun)
 	cancelBase := "/cancel/projects/:project_id/surfaces/:project_surface_id/nesting"
 	app.Post(cancelBase, cancelHandler.Run)
-	app.Post(cancelBase+"/preview", cancelHandler.Preview)
 	app.Delete(cancelBase+"/operations/:operation_key", cancelHandler.Cancel)
 	body := fmt.Sprintf(`{"algorithm":"baseline","patterns":[{"project_pattern_id":%d,"quantity":1}],"allowed_rotations":[0],"keep_existing":false}`, ids["patterns"][0])
-	for i, suffix := range []string{"/preview", ""} {
-		key := fmt.Sprintf("d3faa873-370c-47ad-824a-5a3756c5767%d", i)
-		cancelPath := "/cancel" + surfacePath + "/nesting"
-		operationPath := cancelPath + "/operations/" + key
-		done := make(chan bool, 1)
-		go func() {
-			status, response := request("POST", cancelPath+suffix, body, key)
-			errorBody, _ := response["error"].(map[string]any)
-			done <- status == 409 && errorBody["code"] == "nesting_cancelled"
-		}()
-		select {
-		case <-cancelOptimizer.started:
-		case <-time.After(3 * time.Second):
-			t.Fatal("optimizer did not start")
+	key := "d3faa873-370c-47ad-824a-5a3756c57670"
+	cancelPath := "/cancel" + surfacePath + "/nesting"
+	operationPath := cancelPath + "/operations/" + key
+	done := make(chan bool, 1)
+	go func() {
+		status, response := request("POST", cancelPath, body, key)
+		errorBody, _ := response["error"].(map[string]any)
+		done <- status == 409 && errorBody["code"] == "nesting_cancelled"
+	}()
+	select {
+	case <-cancelOptimizer.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("optimizer did not start")
+	}
+	must("DELETE", operationPath, "", 204)
+	select {
+	case cancelled := <-done:
+		if !cancelled {
+			t.Fatal("execution did not return nesting_cancelled")
 		}
-		if suffix == "/preview" {
-			operationPath += "?kind=preview"
-		}
-		must("DELETE", operationPath, "", 204)
-		select {
-		case cancelled := <-done:
-			if !cancelled {
-				t.Fatalf("execution %q did not return nesting_cancelled", suffix)
-			}
-		case <-time.After(3 * time.Second):
-			t.Fatal("optimizer did not stop after server cancellation")
-		}
-		if after := must("GET", surfacePath+"/placements", "", 200); !reflect.DeepEqual(after, restored) {
-			t.Fatalf("cancelled execution changed placements: %v", after)
-		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("optimizer did not stop after server cancellation")
+	}
+	if after := must("GET", surfacePath+"/placements", "", 200); !reflect.DeepEqual(after, restored) {
+		t.Fatalf("cancelled execution changed placements: %v", after)
 	}
 	if err := scoped.Get(&runCount, "SELECT count(*) FROM nesting_runs"); err != nil || runCount != 0 {
 		t.Fatalf("cancelled execution created history: %d, %v", runCount, err)
@@ -362,28 +353,18 @@ func TestProjectResourcesAPI(t *testing.T) {
 	must("POST", surfacePath+"/placements", fmt.Sprintf(`{"project_pattern_id":%d,"x":50,"y":50,"rotation":0}`, ids["patterns"][0]), 409)
 	for expectedRuns, algorithm := range []string{"baseline", "nfp_greedy", "genetic", "simulated_annealing", "hybrid"} {
 		body := fmt.Sprintf(`{"algorithm":%q,"patterns":[{"project_pattern_id":%d,"quantity":2},{"project_pattern_id":%d,"quantity":1}],"allowed_rotations":[0,90],"keep_existing":false}`, algorithm, ids["patterns"][0], ids["patterns"][1])
-		before := must("GET", surfacePath+"/placements", "", 200)
-		previewStarted := time.Now()
-		preview := must("POST", surfacePath+"/nesting/preview", body, 200)
-		previewDuration := time.Since(previewStarted)
-		if len(preview["placements"].([]any)) == 0 {
-			t.Fatalf("%s preview returned no candidate placements", algorithm)
-		}
-		if after := must("GET", surfacePath+"/placements", "", 200); !reflect.DeepEqual(after, before) {
-			t.Fatalf("%s preview modified saved placements", algorithm)
-		}
-		if err := scoped.Get(&runCount, "SELECT count(*) FROM nesting_runs"); err != nil || runCount != expectedRuns {
-			t.Fatalf("%s preview wrote history: %d, %v", algorithm, runCount, err)
-		}
 		saveStarted := time.Now()
 		output := must("POST", surfacePath+"/nesting", body, 200)
-		t.Logf("%s preview=%s saved=%s", algorithm, previewDuration, time.Since(saveStarted))
+		t.Logf("%s saved=%s", algorithm, time.Since(saveStarted))
+		if err := scoped.Get(&runCount, "SELECT count(*) FROM nesting_runs"); err != nil || runCount != expectedRuns+1 {
+			t.Fatalf("%s history count: %d, %v", algorithm, runCount, err)
+		}
 		metrics := output["metrics"].(map[string]any)
 		if metrics["surface_area"].(float64) != 9600 {
 			t.Fatal("surface area must subtract hole")
 		}
 		saved := must("GET", surfacePath+"/placements", "", 200)
-		if len(saved["items"].([]any)) != int(metrics["placed_count"].(float64)) {
+		if len(output["placements"].([]any)) == 0 || len(saved["items"].([]any)) != int(metrics["placed_count"].(float64)) {
 			t.Fatal("algorithm results not persisted")
 		}
 		other := must("GET", fmt.Sprintf("/projects/1/surfaces/%d/placements", ids["surfaces"][1]), "", 200)
@@ -592,7 +573,7 @@ func TestProjectResourcesAPI(t *testing.T) {
 		t.Fatalf("project deletion/nesting race: %d %d", deleteStatus, nestingStatus)
 	}
 	must("DELETE", "/projects/1", "", 404)
-	for _, table := range []string{"project_surfaces", "project_patterns", "placements", "nesting_runs", "nesting_operations", "nesting_previews"} {
+	for _, table := range []string{"project_surfaces", "project_patterns", "placements", "nesting_runs", "nesting_operations"} {
 		var rows int
 		if err := scoped.Get(&rows, "SELECT count(*) FROM "+table); err != nil || rows != 0 {
 			t.Fatalf("%s not cleared by project deletion: %d, %v", table, rows, err)

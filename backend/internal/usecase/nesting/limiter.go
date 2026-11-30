@@ -6,7 +6,7 @@ import (
 )
 
 // ComputeLimiter bounds running calculations and the number waiting for a slot.
-// One instance is shared by every automatic algorithm and preview in the API.
+// One instance is shared by every automatic algorithm in the API.
 type ComputeLimiter struct {
 	responses chan struct{}
 	admitted  chan struct{}

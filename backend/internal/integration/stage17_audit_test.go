@@ -132,14 +132,11 @@ func TestStage17RealComplexityHTTP(t *testing.T) {
 		target := fiber.New(fiber.Config{ErrorHandler: httperror.Handle})
 		target.Use(func(c fiber.Ctx) error { c.Locals(middleware.UserIDLocalKey, int64(1)); return c.Next() })
 		target.Post("/projects/:project_id/surfaces/:project_surface_id/nesting", nh.Run)
-		target.Post("/projects/:project_id/surfaces/:project_surface_id/nesting/preview", nh.Preview)
 		body := dto.RunNestingRequest{Algorithm: string(opt.BaselineAlgorithm), Patterns: patterns, AllowedRotations: []float64{0}, KeepExisting: keep}
-		for _, suffix := range []string{"", "/preview"} {
-			key := uuid.NewString()
-			for i := 0; i < 2; i++ {
-				observed = append(observed, request(target, "POST", "/projects/1/surfaces/1/nesting"+suffix, body, key))
-				f.counts(t, 1, 0)
-			}
+		key := uuid.NewString()
+		for i := 0; i < 2; i++ {
+			observed = append(observed, request(target, "POST", "/projects/1/surfaces/1/nesting", body, key))
+			f.counts(t, 1, 0)
 		}
 		input := f.input
 		input.KeepExisting = keep
@@ -154,7 +151,7 @@ func TestStage17RealComplexityHTTP(t *testing.T) {
 				t.Errorf("durable complexity cause lost, replay=%d", replay)
 			}
 		}
-		if solver.calls.Load() != 3 {
+		if solver.calls.Load() != 2 {
 			t.Fatal("budget failure replay recomputed")
 		}
 	}

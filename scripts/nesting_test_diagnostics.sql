@@ -8,13 +8,11 @@ DO $$ BEGIN
  END IF;
 END $$;
 SELECT current_database(),current_user,postgis_version();
-SELECT 'save' AS kind,state,count(*) FROM nesting_operations GROUP BY state
-UNION ALL SELECT 'preview',state,count(*) FROM nesting_preview_operations GROUP BY state;
-SELECT count(*) AS ready_rows,coalesce(sum(pg_column_size(payload)),0) AS payload_bytes,
- coalesce(sum(pg_column_size(saved_result)),0) AS saved_result_bytes FROM nesting_previews;
+SELECT state,count(*) AS operations,coalesce(sum(pg_column_size(response)),0) AS response_bytes
+FROM nesting_operations GROUP BY state ORDER BY state;
 SELECT relation,pg_total_relation_size(relation::regclass) AS total_bytes,
  pg_indexes_size(relation::regclass) AS index_bytes
-FROM (VALUES ('nesting_operations'),('nesting_preview_operations'),('nesting_previews')) AS names(relation);
+FROM (VALUES ('nesting_operations'),('nesting_runs'),('placements')) AS names(relation);
 SELECT state,count(*) FROM pg_stat_activity
 WHERE datname=current_database() AND
  (application_name LIKE 'stage5_%' OR application_name LIKE 'stage7_%') GROUP BY state;

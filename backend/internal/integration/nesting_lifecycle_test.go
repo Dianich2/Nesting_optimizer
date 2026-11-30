@@ -1,18 +1,12 @@
 package integration
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"github.com/gofiber/fiber/v3"
-	"net/http/httptest"
 	"os"
 	domainplacement "server_nesting_optimizer/internal/domain/placement"
-	httperror "server_nesting_optimizer/internal/transport/http/errors"
-	"server_nesting_optimizer/internal/transport/http/handler"
-	"server_nesting_optimizer/internal/transport/http/middleware"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -88,9 +82,8 @@ func newFixtureUseCase(t *testing.T, scoped *postgres.ScopedDB, opt optimizer.Op
 	uc := usecase.NewRunNestingUseCase(postgres.NewProjectSurfaceRepository(scoped, codec), postgres.NewProjectPatternRepository(scoped, codec), postgres.NewPlacementRepository(scoped, codec), sf.NewEngine(), registry, unit)
 	uc.Transactions = scoped
 	uc.Budgets = scoped
-	uc.PreviewOperations = postgres.NewPreviewOperationRepository(scoped)
 	uc.Operations = postgres.NewNestingOperationRepository(scoped)
-	uc.Previews = postgres.NewNestingPreviewRepository(scoped)
+	uc.History = postgres.NewNestingRunRepository(scoped)
 	return uc
 }
 func (f nestingFixture) counts(t *testing.T, placements, runs int) {
@@ -299,65 +292,6 @@ func TestNestingSavingFailureRollsBackReplacement(t *testing.T) {
 	}
 }
 
-func TestNestingSavesExactPreviewOnce(t *testing.T) {
-	f := newNestingFixture(t)
-	type reply struct {
-		value usecase.RunNestingOutput
-		err   error
-	}
-	calculated := make(chan reply, 1)
-	go func() { value, err := f.uc.Preview(t.Context(), f.input); calculated <- reply{value, err} }()
-	awaitStart(t, f.gate)
-	time.Sleep(30 * time.Millisecond)
-	close(f.gate.release)
-	response := <-calculated
-	preview, err := response.value, response.err
-	if err != nil || preview.PreviewID == "" {
-		t.Fatalf("preview: %v", err)
-	}
-	input := f.input
-	input.PreviewID = preview.PreviewID
-	saved, err := f.uc.ExecuteWithKey(t.Context(), input, uuid.NewString())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if f.gate.calls.Load() != 1 || saved.Placements[0].ID == 0 || saved.Placements[0].X != preview.Placements[0].X || saved.Placements[0].Y != preview.Placements[0].Y {
-		t.Fatal("preview was recalculated or changed")
-	}
-	replay, err := f.uc.ExecuteWithKey(t.Context(), input, uuid.NewString())
-	if err != nil || replay.Placements[0].ID != saved.Placements[0].ID || f.gate.calls.Load() != 1 {
-		t.Fatalf("preview saved twice: %v", err)
-	}
-	f.counts(t, 1, 1)
-	var runtime int64
-	var sourcePreview string
-	if err = f.db.Get(&runtime, "SELECT duration_ms FROM nesting_runs"); err != nil || runtime < 30 {
-		t.Fatalf("history lost original optimization duration: %d %v", runtime, err)
-	}
-	if err = f.db.Get(&sourcePreview, "SELECT parameters->>'PreviewID' FROM nesting_runs"); err != nil || sourcePreview != preview.PreviewID {
-		t.Fatalf("history lost original parameters: %q %v", sourcePreview, err)
-	}
-	input.UserID = 2
-	if _, err = f.uc.ExecuteWithKey(t.Context(), input, uuid.NewString()); err == nil {
-		t.Fatal("foreign preview saved")
-	}
-	input = f.input
-	input.PreviewID = preview.PreviewID
-	input.ProjectSurfaceID = 2
-	if _, err = f.uc.ExecuteWithKey(t.Context(), input, uuid.NewString()); err == nil {
-		t.Fatal("preview applied to another surface")
-	}
-	input = f.input
-	input.PreviewID = preview.PreviewID
-	if _, err = f.db.Exec("UPDATE nesting_previews SET expires_at=clock_timestamp()-interval '1 second'"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = f.uc.ExecuteWithKey(t.Context(), input, uuid.NewString()); err == nil {
-		t.Fatal("expired preview saved")
-	}
-	f.counts(t, 1, 1)
-}
-
 func TestConcurrentNestingFinalCommits(t *testing.T) {
 	for _, sameSurface := range []bool{true, false} {
 		t.Run(fmt.Sprintf("same_surface=%v", sameSurface), func(t *testing.T) {
@@ -392,45 +326,6 @@ func TestConcurrentNestingFinalCommits(t *testing.T) {
 				f.counts(t, 2, 2)
 			}
 		})
-	}
-}
-
-func TestPreviewStalenessAndBoundedRetention(t *testing.T) {
-	f := newNestingFixture(t)
-	close(f.gate.release)
-	preview, err := f.uc.Preview(t.Context(), f.input)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = f.scoped.WithinProject(t.Context(), 1, 1, func(ctx context.Context) error {
-		_, err := f.scoped.ExecContext(ctx, "UPDATE project_patterns SET geometry=ST_Scale(geometry,1.1,1.1) WHERE id=1")
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	input := f.input
-	input.PreviewID = preview.PreviewID
-	_, err = f.uc.ExecuteWithKey(t.Context(), input, uuid.NewString())
-	expectCode(t, err, apperror.AppCodeStale)
-	f.counts(t, 0, 0)
-	for range 11 {
-		if _, err = f.uc.Preview(t.Context(), f.input); err != nil {
-			t.Fatal(err)
-		}
-	}
-	var count int
-	if err = f.db.Get(&count, "SELECT count(*) FROM nesting_previews"); err != nil || count != 10 {
-		t.Fatalf("preview retention: %d %v", count, err)
-	}
-	_, err = f.uc.ExecuteWithKey(t.Context(), input, uuid.NewString())
-	expectCode(t, err, apperror.AppCodeNotFound)
-	f.counts(t, 0, 0)
-	if _, err = f.db.Exec("UPDATE nesting_previews SET expires_at=clock_timestamp()-interval '1 second'"); err != nil {
-		t.Fatal(err)
-	}
-	purged, err := postgres.NewNestingPreviewRepository(f.scoped).PurgeExpired(t.Context(), 1000)
-	if err != nil || purged != 10 {
-		t.Fatalf("physical TTL cleanup: %d %v", purged, err)
 	}
 }
 
@@ -560,56 +455,4 @@ func TestNestingLifecycleMigrationPreservesLegacyRecords(t *testing.T) {
 	if err != nil || status.Status != "failed" || status.Failure.Message != "legacy" {
 		t.Fatalf("legacy status after upgrade: %v %v", status, err)
 	}
-}
-
-func TestPreviewHTTPKeySharesComputationAndSurvivesRestart(t *testing.T) {
-	f := newNestingFixture(t)
-	router := func(uc *usecase.RunNestingUseCase) *fiber.App {
-		app := fiber.New(fiber.Config{ErrorHandler: httperror.Handle})
-		app.Use(func(c fiber.Ctx) error { c.Locals(middleware.UserIDLocalKey, int64(1)); return c.Next() })
-		app.Post("/projects/:project_id/surfaces/:project_surface_id/nesting/preview", handler.NewNestingHandler(uc).Preview)
-		return app
-	}
-	app := router(f.uc)
-	second := router(newFixtureUseCase(t, f.scoped, f.gate))
-	key := uuid.NewString()
-	body := `{"algorithm":"baseline","patterns":[{"project_pattern_id":1,"quantity":1}],"allowed_rotations":[0],"keep_existing":false}`
-	type reply struct {
-		status int
-		data   map[string]any
-		err    error
-	}
-	call := func(app *fiber.App, body string) reply {
-		req := httptest.NewRequest("POST", "/projects/1/surfaces/1/nesting/preview", bytes.NewBufferString(body))
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Idempotency-Key", key)
-		res, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second})
-		if err != nil {
-			return reply{err: err}
-		}
-		defer func() { _ = res.Body.Close() }()
-		var data map[string]any
-		err = json.NewDecoder(res.Body).Decode(&data)
-		return reply{status: res.StatusCode, data: data, err: err}
-	}
-	done := make(chan reply, 2)
-	go func() { done <- call(app, body) }()
-	awaitStart(t, f.gate)
-	go func() { done <- call(second, body) }()
-	conflict := call(second, strings.Replace(body, `"quantity":1`, `"quantity":2`, 1))
-	if conflict.err != nil || conflict.status != 409 {
-		t.Fatalf("preview parameter conflict: %v", conflict)
-	}
-	close(f.gate.release)
-	a, b := <-done, <-done
-	if a.err != nil || b.err != nil || a.status != 200 || b.status != 200 || a.data["preview_id"] != b.data["preview_id"] || f.gate.calls.Load() != 1 {
-		t.Fatalf("duplicate preview computation: %v %v calls=%d", a, b, f.gate.calls.Load())
-	}
-	restartedGate := &gatedNesting{started: make(chan struct{}, 1), release: make(chan struct{})}
-	restarted := router(newFixtureUseCase(t, f.scoped, restartedGate))
-	cached := call(restarted, body)
-	if cached.err != nil || cached.status != 200 || cached.data["preview_id"] != a.data["preview_id"] || restartedGate.calls.Load() != 0 {
-		t.Fatalf("ready preview did not survive restart: %v", cached)
-	}
-	f.counts(t, 0, 0)
 }

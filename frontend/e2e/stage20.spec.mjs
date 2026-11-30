@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test'
+import { randomUUID } from 'node:crypto'
 import { session, dataset, rect, sqlStats, poses } from './fixtures.mjs'
 
 test('stage20 real two-part direct saves and zero result', async ({ page }) => {
@@ -22,7 +23,9 @@ test('stage20 real two-part direct saves and zero result', async ({ page }) => {
             await page.getByRole('spinbutton', { name: 'Part 0', exact: true }).fill('2')
             await page.getByRole('textbox', { name: 'Углы через запятую' }).fill('0,90')
             const before = await sqlStats(page, d.surface.id)
-            await expect(page.getByRole('button', { name: 'Предпросмотр', exact: true })).toHaveCount(0)
+            await expect(
+                page.getByRole('button', { name: 'Предпросмотр', exact: true }),
+            ).toHaveCount(0)
             const save = page.waitForResponse(
                 (r) => r.url().endsWith('/nesting') && r.request().method() === 'POST',
             )
@@ -51,7 +54,9 @@ test('stage20 real two-part direct saves and zero result', async ({ page }) => {
             )
             await page.getByRole('button', { name: 'Рассчитать и сохранить', exact: true }).click()
             expect((await direct).status()).toBe(200)
-            await expect(page.getByText('Сохранено · размещено 2 из 2', { exact: true })).toBeVisible()
+            await expect(
+                page.getByText('Сохранено · размещено 2 из 2', { exact: true }),
+            ).toBeVisible()
             await expect.poll(async () => (await sqlStats(page, d.surface.id)).nesting_runs).toBe(2)
             expect(await sqlStats(page, d.surface.id)).toMatchObject({
                 placements: before.placements + 4,
@@ -98,5 +103,66 @@ test('pattern geometry dialog opens repeatedly and never writes nesting data', a
     await expect(dialog).toBeVisible()
     await dialog.getByRole('button', { name: 'Закрыть', exact: true }).click()
     await expect(dialog).toBeHidden()
+    expect(await sqlStats(page, d.surface.id)).toEqual(before)
+})
+
+test('retired save recovery checks SQL status and cannot send a write', async ({ page }) => {
+    const { call } = await session(page, 'legacyrecovery')
+    const d = await dataset(call, 'Recover one old save')
+    const { id: userId } = await call('GET', '/users/me')
+    const key = randomUUID()
+    const input = {
+        algorithm: 'baseline',
+        patterns: [{ project_pattern_id: d.patterns[0].id, quantity: 1 }],
+        allowed_rotations: [0],
+        keep_existing: true,
+    }
+    await call('POST', d.base + '/nesting', input, 200, { 'Idempotency-Key': key })
+    const before = await sqlStats(page, d.surface.id)
+    const storageKey = `nesting.pending:${userId}:${d.base}`
+    const legacy = {
+        userId,
+        projectId: d.project.id,
+        surfaceId: d.surface.id,
+        request: { ...input, preview_id: randomUUID() },
+    }
+    const browserWrites = []
+    const statusRequests = []
+    page.on('request', (r) => {
+        const path = new URL(r.url()).pathname
+        if (!path.startsWith(`/api/v1${d.base}/nesting`)) return
+        if (r.method() !== 'GET') browserWrites.push(r.method())
+        if (path.includes('/operations/')) statusRequests.push(path)
+    })
+    const remember = (record) =>
+        page.evaluate(
+            ([name, value]) => sessionStorage.setItem(name, JSON.stringify(value)),
+            [storageKey, record],
+        )
+    const stored = () => page.evaluate((name) => sessionStorage.getItem(name), storageKey)
+    await remember({ ...legacy, key })
+    await page.goto(d.base + '/nesting')
+    await expect(page.getByText('Сохранено · размещено 1 из 1', { exact: true })).toBeVisible()
+    expect(await stored()).toBeNull()
+    expect(statusRequests).toEqual([`/api/v1${d.base}/nesting/operations/${key}`])
+
+    const unknownKey = randomUUID()
+    await remember({ ...legacy, key: unknownKey })
+    await page.reload()
+    const dismiss = page.getByRole('button', { name: 'Закрыть ожидание', exact: true })
+    await expect(dismiss).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Повторить тот же запуск' })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Запросить отмену сохранения' })).toHaveCount(0)
+    await page.getByRole('button', { name: 'Автоматический раскрой', exact: true }).click()
+    const save = page.getByRole('button', { name: 'Рассчитать и сохранить', exact: true })
+    await expect(save).toBeDisabled()
+    await dismiss.click()
+    await page.getByRole('button', { name: 'Проверить и закрыть', exact: true }).click()
+    await expect(save).toBeEnabled()
+    expect(await stored()).toBeNull()
+    expect(statusRequests.slice(1)).toEqual(
+        Array(2).fill(`/api/v1${d.base}/nesting/operations/${unknownKey}`),
+    )
+    expect(browserWrites).toEqual([])
     expect(await sqlStats(page, d.surface.id)).toEqual(before)
 })

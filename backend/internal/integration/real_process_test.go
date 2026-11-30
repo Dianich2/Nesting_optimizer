@@ -22,7 +22,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -199,7 +198,6 @@ func TestRealProcessWorker(t *testing.T) {
 		scoped := &postgres.ScopedDB{DB: db}
 		deps.RunNestingUseCase = newFixtureUseCase(t, scoped, processOptimizer{db}, processUOW{UnitOfWork: postgres.NewNestingUnitOfWork(db, sf.NewCodec()), db: db})
 		deps.RunNestingUseCase.Operations = processOperations{deps.RunNestingUseCase.Operations, db}
-		deps.RunNestingUseCase.PreviewOperations = processOperations{deps.RunNestingUseCase.PreviewOperations, db}
 	}
 	app := transport.NewRouter(deps, cfg)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -220,26 +218,24 @@ func TestRealProcessWorker(t *testing.T) {
 		defer stopProfile()
 	}
 	// Separate test-only diagnostics; never compiled into cmd/api.
-	var janitorRuns, janitorDeleted, janitorErrors atomic.Int64
 	diagnostic := http.NewServeMux()
 	diagnostic.HandleFunc("/stats", func(w http.ResponseWriter, _ *http.Request) {
 		var memory runtime.MemStats
 		runtime.ReadMemStats(&memory)
 		_ = json.NewEncoder(w).Encode(struct {
 			sql.DBStats
-			Goroutines                                 int
-			HeapAlloc                                  uint64
-			TotalAlloc                                 uint64
-			HeapSys                                    uint64
-			NumGC                                      uint32
-			PauseTotalNs                               uint64
-			SampleUnixMS                               int64
-			Optimizer                                  map[string]any
-			JanitorRuns, JanitorDeleted, JanitorErrors int64
-			FDs                                        int
-			Process                                    processResourceUsage
-			Limiter                                    map[string]any
-		}{db.Stats(), runtime.NumGoroutine(), memory.HeapAlloc, memory.TotalAlloc, memory.HeapSys, memory.NumGC, memory.PauseTotalNs, time.Now().UnixMilli(), readProcessOptimizer(deps.RunNestingUseCase), janitorRuns.Load(), janitorDeleted.Load(), janitorErrors.Load(), processFDCount(), readProcessUsage(), readProcessLimiter(deps.RunNestingUseCase.Limiter)})
+			Goroutines   int
+			HeapAlloc    uint64
+			TotalAlloc   uint64
+			HeapSys      uint64
+			NumGC        uint32
+			PauseTotalNs uint64
+			SampleUnixMS int64
+			Optimizer    map[string]any
+			FDs          int
+			Process      processResourceUsage
+			Limiter      map[string]any
+		}{db.Stats(), runtime.NumGoroutine(), memory.HeapAlloc, memory.TotalAlloc, memory.HeapSys, memory.NumGC, memory.PauseTotalNs, time.Now().UnixMilli(), readProcessOptimizer(deps.RunNestingUseCase), processFDCount(), readProcessUsage(), readProcessLimiter(deps.RunNestingUseCase.Limiter)})
 	})
 	diagnostic.HandleFunc("/profile-stop", func(w http.ResponseWriter, _ *http.Request) {
 		if stopProfile != nil {
@@ -257,43 +253,6 @@ func TestRealProcessWorker(t *testing.T) {
 	go func() { _ = control.Serve(ctl) }()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	// Match app.cleanupPreviews scheduling/bounds for the production-like soak.
-	// The production function is private; this helper calls the SAME repository
-	// purge,1000-row batches,5s pass deadline, immediate then once per minute.
-	if os.Getenv("NESTING_STAGE18_SOAK") == "1" {
-		cleanupCtx, cancel := context.WithCancel(ctx)
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			ticker := time.NewTicker(time.Minute)
-			defer ticker.Stop()
-			repo := postgres.NewNestingPreviewRepository(db)
-			for {
-				pass, stop := context.WithTimeout(cleanupCtx, 5*time.Second)
-				janitorRuns.Add(1)
-				for pass.Err() == nil {
-					n, e := repo.PurgeExpired(pass, 1000)
-					if e != nil {
-						if cleanupCtx.Err() == nil {
-							janitorErrors.Add(1)
-						}
-						break
-					}
-					janitorDeleted.Add(n)
-					if n < 1000 {
-						break
-					}
-				}
-				stop()
-				select {
-				case <-cleanupCtx.Done():
-					return
-				case <-ticker.C:
-				}
-			}
-		}()
-		defer func() { cancel(); <-done }()
-	}
 	go func() {
 		<-ctx.Done()
 		c, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -490,124 +449,130 @@ func TestRealProcessLifecycle(t *testing.T) {
 		go func() { done <- processRequest(api.base, token, "POST", path, key, request) }()
 		return done
 	}
-	status := func(api *processAPI, key string, preview bool) processReply {
-		path := base + "/operations/" + key
-		if preview {
-			path += "?kind=preview"
-		}
-		return processRequest(api.base, token, "GET", path, "", "")
+	status := func(api *processAPI, key string) processReply {
+		return processRequest(api.base, token, "GET", base+"/operations/"+key, "", "")
 	}
-	for _, preview := range []bool{true, false} {
-		for _, keep := range []bool{false, true} {
-			t.Run(fmt.Sprintf("duplicate/preview=%v/keep=%v", preview, keep), func(t *testing.T) {
-				// Preserve prior layouts for keep_existing; clear only this fixture otherwise.
-				gate(false, false)
-				before := count()
-				key := uuid.NewString()
-				path := base
-				if preview {
-					path += "/preview"
-				}
-				request := strings.Replace(body, `"keep_existing":false`, `"keep_existing":`+strconv.FormatBool(keep), 1)
-				first := launch(a, path, key, request)
-				processEventually(t, func() bool { return count() == before+1 })
-				running := status(b, key, preview)
-				requireProcessStatus(t, running, 200)
-				if running.body["status"] != "running" {
-					t.Fatal("not running")
-				}
-				var held int
-				if err := f.db.Get(&held, "SELECT count(*) FROM pg_stat_activity WHERE application_name LIKE $1||'%' AND state='idle in transaction'", "stage5_"+schema); err != nil || held != 0 {
-					t.Fatalf("transaction held during Optimize: %d %v", held, err)
-				}
-				second := launch(b, path, key, request)
-				conflict := processRequest(b.base, token, "POST", path, key, strings.Replace(request, `"quantity":1`, `"quantity":2`, 1))
-				requireProcessStatus(t, conflict, 409)
-				gate(true, false)
-				r1, r2 := <-first, <-second
-				requireProcessStatus(t, r1, 200)
-				requireProcessStatus(t, r2, 200)
-				j1, _ := json.Marshal(r1.body)
-				j2, _ := json.Marshal(r2.body)
-				if !bytes.Equal(j1, j2) || count() != before+1 {
-					t.Fatal("duplicate result or Optimize")
-				}
-				replay := processRequest(b.base, token, "POST", path, key, request)
-				requireProcessStatus(t, replay, 200)
-				if count() != before+1 {
-					t.Fatal("replay computed")
-				}
-				var rows int
-				table := "nesting_operations"
-				if preview {
-					table = "nesting_preview_operations"
-				}
-				if err = f.db.Get(&rows, "SELECT count(*) FROM "+table+" WHERE operation_key=$1", key); err != nil || rows != 1 {
-					t.Fatal("operation count")
-				}
-				if preview {
-					var ready int
-					if err = f.db.Get(&ready, "SELECT count(*) FROM nesting_previews WHERE operation_key=$1", key); err != nil || ready != 1 {
-						t.Fatal("preview duplicate")
-					}
-					// Apply the exact ready result through the other process, without Optimize.
-					save := strings.TrimSuffix(request, "}") + `,"preview_id":"` + r1.body["preview_id"].(string) + `"}`
-					requireProcessStatus(t, processRequest(b.base, token, "POST", base, uuid.NewString(), save), 200)
-					if count() != before+1 {
-						t.Fatal("preview save recomputed")
-					}
-				}
-			})
-		}
-	}
-	for _, preview := range []bool{true, false} {
-		t.Run(fmt.Sprintf("cross-cancel/%v", preview), func(t *testing.T) {
+	for _, keep := range []bool{false, true} {
+		t.Run(fmt.Sprintf("duplicate/keep=%v", keep), func(t *testing.T) {
+			// Preserve prior layouts for keep_existing; clear only this fixture otherwise.
 			gate(false, false)
 			before := count()
 			key := uuid.NewString()
-			path := base
-			suffix := ""
-			if preview {
-				path += "/preview"
-				suffix = "?kind=preview"
-			}
-			first := launch(a, path, key, body)
+			request := strings.Replace(body, `"keep_existing":false`, `"keep_existing":`+strconv.FormatBool(keep), 1)
+			first := launch(a, base, key, request)
 			processEventually(t, func() bool { return count() == before+1 })
-			began := time.Now()
-			requireProcessStatus(t, processRequest(b.base, token, "DELETE", base+"/operations/"+key+suffix, "", ""), 204)
-			requireProcessStatus(t, <-first, 409)
-			t.Logf("cross-process cancel to worker response=%s", time.Since(began))
-			terminal := status(b, key, preview)
-			requireProcessStatus(t, terminal, 200)
-			if terminal.body["status"] != "failed" {
-				t.Fatal("cancel not terminal")
+			running := status(b, key)
+			requireProcessStatus(t, running, 200)
+			if running.body["status"] != "running" {
+				t.Fatal("not running")
 			}
-			requireProcessStatus(t, processRequest(b.base, token, "POST", path, key, body), 409)
+			var held int
+			if err := f.db.Get(&held, "SELECT count(*) FROM pg_stat_activity WHERE application_name LIKE $1||'%' AND state='idle in transaction'", "stage5_"+schema); err != nil || held != 0 {
+				t.Fatalf("transaction held during Optimize: %d %v", held, err)
+			}
+			second := launch(b, base, key, request)
+			conflict := processRequest(b.base, token, "POST", base, key, strings.Replace(request, `"quantity":1`, `"quantity":2`, 1))
+			requireProcessStatus(t, conflict, 409)
+			gate(true, false)
+			r1, r2 := <-first, <-second
+			requireProcessStatus(t, r1, 200)
+			requireProcessStatus(t, r2, 200)
+			j1, _ := json.Marshal(r1.body)
+			j2, _ := json.Marshal(r2.body)
+			if !bytes.Equal(j1, j2) || count() != before+1 {
+				t.Fatal("duplicate result or Optimize")
+			}
+			replay := processRequest(b.base, token, "POST", base, key, request)
+			requireProcessStatus(t, replay, 200)
 			if count() != before+1 {
-				t.Fatal("cancel replay computed")
+				t.Fatal("replay computed")
+			}
+			var rows int
+			if err = f.db.Get(&rows, "SELECT count(*) FROM nesting_operations WHERE operation_key=$1", key); err != nil || rows != 1 {
+				t.Fatal("operation count")
 			}
 		})
 	}
+	t.Run("removed-preview-contract", func(t *testing.T) {
+		gate(false, false)
+		t.Cleanup(func() { gate(true, false) })
+		before := count()
+		var operations, runs int
+		requireProcessGet(t, f.db, &operations, "SELECT count(*) FROM nesting_operations")
+		requireProcessGet(t, f.db, &runs, "SELECT count(*) FROM nesting_runs")
+		key := uuid.NewString()
+		pending := launch(a, base, key, body)
+		processEventually(t, func() bool { return count() == before+1 })
+
+		rejectedKey := uuid.NewString()
+		requireProcessStatus(t, processRequest(b.base, token, "POST", base+"/preview", rejectedKey, body), 404)
+		legacy := strings.TrimSuffix(body, "}") + `,"preview_id":"` + uuid.NewString() + `"}`
+		for _, request := range []string{legacy, strings.TrimSuffix(body, "}") + `,"preview_id":null}`} {
+			requireProcessStatus(t, processRequest(b.base, token, "POST", base, rejectedKey, request), 400)
+			requireProcessStatus(t, processRequest(b.base, token, "POST", base, key, request), 400)
+		}
+		for _, method := range []string{"GET", "DELETE"} {
+			for _, query := range []string{"?kind=preview", "?kind=save&kind=preview"} {
+				requireProcessStatus(t, processRequest(b.base, token, method, base+"/operations/"+key+query, "", ""), 400)
+			}
+		}
+		running := status(b, key)
+		requireProcessStatus(t, running, 200)
+		var cancelled bool
+		requireProcessGet(t, f.db, &cancelled, "SELECT cancel_requested FROM nesting_operations WHERE operation_key=$1", key)
+		var actualOperations, actualRuns int
+		requireProcessGet(t, f.db, &actualOperations, "SELECT count(*) FROM nesting_operations")
+		requireProcessGet(t, f.db, &actualRuns, "SELECT count(*) FROM nesting_runs")
+		if running.body["status"] != "running" || cancelled || actualOperations != operations+1 || actualRuns != runs || count() != before+1 {
+			t.Fatal("obsolete requests affected ordinary operations or history")
+		}
+		gate(true, false)
+		requireProcessStatus(t, <-pending, 200)
+		requireProcessGet(t, f.db, &actualRuns, "SELECT count(*) FROM nesting_runs")
+		if actualRuns != runs+1 || count() != before+1 {
+			t.Fatal("ordinary request failed to save exactly once")
+		}
+	})
+	t.Run("cross-cancel", func(t *testing.T) {
+		gate(false, false)
+		before := count()
+		key := uuid.NewString()
+		first := launch(a, base, key, body)
+		processEventually(t, func() bool { return count() == before+1 })
+		began := time.Now()
+		requireProcessStatus(t, processRequest(b.base, token, "DELETE", base+"/operations/"+key, "", ""), 204)
+		requireProcessStatus(t, <-first, 409)
+		t.Logf("cross-process cancel to worker response=%s", time.Since(began))
+		terminal := status(b, key)
+		requireProcessStatus(t, terminal, 200)
+		if terminal.body["status"] != "failed" {
+			t.Fatal("cancel not terminal")
+		}
+		requireProcessStatus(t, processRequest(b.base, token, "POST", base, key, body), 409)
+		if count() != before+1 {
+			t.Fatal("cancel replay computed")
+		}
+	})
 	t.Run("kill-expiry-restart", func(t *testing.T) {
 		gate(false, false)
 		before := count()
 		key := uuid.NewString()
-		first := launch(a, base+"/preview", key, body)
+		first := launch(a, base, key, body)
 		processEventually(t, func() bool { return count() == before+1 })
 		a.stop(true)
 		<-first
-		if _, err = f.db.Exec("UPDATE nesting_preview_operations SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE operation_key=$1", key); err != nil {
+		if _, err = f.db.Exec("UPDATE nesting_operations SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE operation_key=$1", key); err != nil {
 			t.Fatal(err)
 		}
-		failed := status(b, key, true)
+		failed := status(b, key)
 		requireProcessStatus(t, failed, 200)
 		if failed.body["status"] != "failed" {
 			t.Fatal("dead worker not expired")
 		}
-		requireProcessStatus(t, processRequest(b.base, token, "POST", base+"/preview", key, body), 408)
+		requireProcessStatus(t, processRequest(b.base, token, "POST", base, key, body), 408)
 		a = startProcess(suite, parsed.String(), false)
 		gate(true, false)
-		requireProcessStatus(t, processRequest(a.base, token, "POST", base+"/preview", uuid.NewString(), body), 200)
+		requireProcessStatus(t, processRequest(a.base, token, "POST", base, uuid.NewString(), body), 200)
 		if count() != before+2 {
 			t.Fatal("expired key computed")
 		}
@@ -632,7 +597,7 @@ func TestRealProcessLifecycle(t *testing.T) {
 		if del.status != 204 && del.status != 404 {
 			t.Fatal("cancel response")
 		}
-		terminal := status(b, key, false)
+		terminal := status(b, key)
 		requireProcessStatus(t, terminal, 200)
 		var after int
 		requireProcessGet(t, f.db, &after, "SELECT count(*) FROM nesting_runs")
@@ -681,7 +646,7 @@ func TestRealProcessLifecycle(t *testing.T) {
 			if i%2 == 1 {
 				api = b
 			}
-			go func() { replies <- processRequest(api.base, token, "POST", base+"/preview", key, body) }()
+			go func() { replies <- processRequest(api.base, token, "POST", base, key, body) }()
 		}
 		processEventually(t, func() bool { return count() == before+1 })
 		// Excess callers must fail fast; the bounded response waiters stay blocked.
@@ -696,7 +661,7 @@ func TestRealProcessLifecycle(t *testing.T) {
 			}
 		}
 		began := time.Now()
-		requireProcessStatus(t, status(b, key, true), 200)
+		requireProcessStatus(t, status(b, key), 200)
 		getLatency := time.Since(began)
 		gate(true, false)
 		completed := 0
@@ -751,7 +716,7 @@ func TestRealProcessLifecycle(t *testing.T) {
 		var activeKey string
 		requireProcessGet(t, f.db, &activeKey, "SELECT operation_key::text FROM nesting_operations WHERE state='running' ORDER BY operation_key LIMIT 1")
 		began := time.Now()
-		requireProcessStatus(t, status(b, activeKey, false), 200)
+		requireProcessStatus(t, status(b, activeKey), 200)
 		requireProcessStatus(t, processRequest(b.base, token, "DELETE", base+"/operations/"+activeKey, "", ""), 204)
 		t.Logf("FULL_QUEUE_READ_CANCEL elapsed=%s", time.Since(began))
 		gate(true, false)
@@ -774,36 +739,50 @@ func TestRealProcessLifecycle(t *testing.T) {
 		}
 		t.Logf("capacity jobs=%d total_running=4 completed=%d stale=%d overloaded=%d", jobs, accepted, stale, overloaded)
 	})
-	t.Run("ready-restart-expiry", func(t *testing.T) {
+	t.Run("completed-restart", func(t *testing.T) {
 		gate(true, false)
 		key := uuid.NewString()
 		before := count()
-		ready := processRequest(a.base, token, "POST", base+"/preview", key, body)
+		ready := processRequest(a.base, token, "POST", base, key, body)
 		requireProcessStatus(t, ready, 200)
-		a.stop(false)
-		a = startProcess(suite, parsed.String(), false)
-		restored := status(a, key, true)
-		requireProcessStatus(t, restored, 200)
-		if restored.body["result"].(map[string]any)["preview_id"] != ready.body["preview_id"] {
-			t.Fatal("restart changed ready ID")
-		}
-		if _, err = f.db.Exec("UPDATE nesting_previews SET expires_at=clock_timestamp()-interval '1 second' WHERE operation_key=$1", key); err != nil {
+		// Model the JSON written for ordinary saves by the previous release.
+		if _, err = f.db.Exec(`UPDATE nesting_operations SET response=jsonb_set(response,'{Result}',response->'Result'||'{"PreviewID":"","PreviewExpiresAt":"0001-01-01T00:00:00Z"}'::jsonb) WHERE operation_key=$1`, key); err != nil {
 			t.Fatal(err)
 		}
-		expired := status(b, key, true)
-		requireProcessStatus(t, expired, 200)
-		if expired.body["status"] != "failed" {
-			t.Fatal("expired status")
+		if _, err = f.db.Exec(`UPDATE nesting_runs SET parameters=parameters||'{"PreviewID":""}'::jsonb WHERE id=(SELECT max(id) FROM nesting_runs WHERE project_surface_id=1)`); err != nil {
+			t.Fatal(err)
 		}
-		requireProcessStatus(t, processRequest(b.base, token, "POST", base+"/preview", key, body), 404)
-		if count() != before+1 {
-			t.Fatal("expired replay computed")
+		var priorHistory string
+		requireProcessGet(t, f.db, &priorHistory, "SELECT parameters::text FROM nesting_runs WHERE project_surface_id=1 ORDER BY id DESC LIMIT 1")
+		a.stop(false)
+		a = startProcess(suite, parsed.String(), false)
+		restored := status(a, key)
+		requireProcessStatus(t, restored, 200)
+		if restored.body["status"] != "completed" || !reflect.DeepEqual(restored.body["result"], ready.body) {
+			t.Fatal("restart changed saved result")
+		}
+		replay := processRequest(b.base, token, "POST", base, key, body)
+		requireProcessStatus(t, replay, 200)
+		if !reflect.DeepEqual(replay.body, ready.body) || count() != before+1 {
+			t.Fatal("completed replay changed or recomputed")
+		}
+		history := processRequest(a.base, token, "GET", base+"/history", "", "")
+		requireProcessStatus(t, history, 200)
+		item := history.body["items"].([]any)[0].(map[string]any)
+		var originalParameters map[string]any
+		if err = json.Unmarshal([]byte(priorHistory), &originalParameters); err != nil || !reflect.DeepEqual(item["parameters"], originalParameters) {
+			t.Fatal("legacy history parameters are no longer readable")
+		}
+		var currentHistory string
+		requireProcessGet(t, f.db, &currentHistory, "SELECT parameters::text FROM nesting_runs WHERE project_surface_id=1 ORDER BY id DESC LIMIT 1")
+		if currentHistory != priorHistory {
+			t.Fatal("legacy history was rewritten")
 		}
 	})
 	t.Run("unavailable-process-pool", func(t *testing.T) {
 		broken := startProcess(t, parsed.String(), false)
 		requireProcessStatus(t, processRequest(broken.control, "", "GET", "/close-pool", "", ""), 204)
-		r := status(broken, uuid.NewString(), false)
+		r := status(broken, uuid.NewString())
 		requireProcessStatus(t, r, 500)
 		if r.body["status"] == "completed" {
 			t.Fatal("false completed on unavailable SQL")
@@ -828,7 +807,7 @@ func TestRealProcessLifecycle(t *testing.T) {
 		processEventually(t, func() bool { return count() == before+1 })
 		_ = connection.Close()
 		gate(true, false)
-		processEventually(t, func() bool { return status(b, key, false).body["status"] == "completed" })
+		processEventually(t, func() bool { return status(b, key).body["status"] == "completed" })
 		requireProcessStatus(t, processRequest(b.base, token, "POST", base, key, body), 200)
 		var after int
 		requireProcessGet(t, f.db, &after, "SELECT count(*) FROM nesting_runs")
@@ -853,7 +832,7 @@ func TestRealProcessLifecycle(t *testing.T) {
 		if err != nil {
 			t.Fatal("test socket write failed")
 		}
-		processEventually(t, func() bool { return status(b, key, false).body["status"] == "completed" })
+		processEventually(t, func() bool { return status(b, key).body["status"] == "completed" })
 		_ = connection.Close()
 		replay := processRequest(b.base, token, "POST", base, key, body)
 		requireProcessStatus(t, replay, 200)
@@ -884,7 +863,7 @@ func TestRealProcessLifecycle(t *testing.T) {
 		if _, err = f.db.Exec("UPDATE process_gate SET reserve_hold=FALSE; UPDATE nesting_operations SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE operation_key='" + key + "'"); err != nil {
 			t.Fatal(err)
 		}
-		expired := status(b, key, false)
+		expired := status(b, key)
 		requireProcessStatus(t, expired, 200)
 		if expired.body["status"] != "failed" {
 			t.Fatal("unowned claim stuck")
@@ -908,7 +887,7 @@ func TestRealProcessLifecycle(t *testing.T) {
 		if _, err = f.db.Exec("UPDATE nesting_operations SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE operation_key=$1", key); err != nil {
 			t.Fatal(err)
 		}
-		terminal := status(b, key, false)
+		terminal := status(b, key)
 		requireProcessStatus(t, terminal, 200)
 		if terminal.body["status"] != "failed" {
 			t.Fatal("crashed precommit operation falsely completed")
@@ -962,17 +941,17 @@ func TestRealProcessLifecycle(t *testing.T) {
 		requireProcessStatus(t, processRequest(faulted.control, "", "GET", "/network-off", "", ""), 204)
 		gate(true, false)
 		requireProcessStatus(t, <-first, 500)
-		requireProcessStatus(t, status(faulted, key, false), 500)
+		requireProcessStatus(t, status(faulted, key), 500)
 		var after int
 		requireProcessGet(t, f.db, &after, "SELECT count(*) FROM nesting_runs")
 		if after != before {
 			t.Fatal("SQL network failure committed partial history")
 		}
-		requireProcessStatus(t, status(b, key, false), 200)
+		requireProcessStatus(t, status(b, key), 200)
 		if _, err = f.db.Exec("UPDATE nesting_operations SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE operation_key=$1", key); err != nil {
 			t.Fatal(err)
 		}
-		if status(b, key, false).body["status"] != "failed" {
+		if status(b, key).body["status"] != "failed" {
 			t.Fatal("failed network worker stuck")
 		}
 	})
@@ -1011,7 +990,7 @@ func TestRealProcessLifecycle(t *testing.T) {
 			if _, err = f.db.Exec("UPDATE nesting_operations SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE operation_key=$1", key); err != nil {
 				t.Fatal(err)
 			}
-			terminal := status(b, key, false)
+			terminal := status(b, key)
 			requireProcessStatus(t, terminal, 200)
 			if terminal.body["status"] != "failed" {
 				t.Fatal("shutdown left stuck or false-completed operation")
@@ -1027,7 +1006,7 @@ func TestRealProcessLifecycle(t *testing.T) {
 	})
 	t.Run("native-smoke", func(t *testing.T) {
 		native := startProcess(t, parsed.String(), true)
-		requireProcessStatus(t, processRequest(native.base, token, "POST", base+"/preview", uuid.NewString(), body), 200)
+		requireProcessStatus(t, processRequest(native.base, token, "POST", base, uuid.NewString(), body), 200)
 	})
 }
 

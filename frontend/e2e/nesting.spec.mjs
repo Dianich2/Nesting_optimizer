@@ -442,7 +442,7 @@ test('saved project copies, manual edits, automatic run recovery and exports', a
         await route.continue()
     })
     const runButton = page.getByRole('button', { name: 'Рассчитать и сохранить', exact: true })
-    const pendingPreviewCount = () =>
+    const pendingSaveCount = () =>
         page.evaluate(
             () =>
                 Object.keys(sessionStorage).filter((key) => key.startsWith('nesting.pending:'))
@@ -451,7 +451,7 @@ test('saved project copies, manual edits, automatic run recovery and exports', a
     await page.getByRole('spinbutton', { name: 'Угловое лекало' }).fill('501')
     await runButton.click()
     await expect(page.getByRole('alert')).toContainText('целое число от 0 до 500')
-    await expect.poll(pendingPreviewCount).toBe(0)
+    await expect.poll(pendingSaveCount).toBe(0)
     await expect(runButton).toBeEnabled()
     await page.getByRole('spinbutton', { name: 'Угловое лекало' }).fill('1')
     await page
@@ -460,7 +460,7 @@ test('saved project copies, manual edits, automatic run recovery and exports', a
     await runButton.click()
     await expect(page.getByRole('alert')).toContainText('не более 36')
     expect(validationPosts).toBe(0)
-    await expect.poll(pendingPreviewCount).toBe(0)
+    await expect.poll(pendingSaveCount).toBe(0)
     await page.getByLabel('Углы через запятую').fill('0,90,180,270')
     await page.unroute('**/nesting')
 
@@ -485,7 +485,7 @@ test('saved project copies, manual edits, automatic run recovery and exports', a
     await page.getByRole('button', { name: 'Отменить расчёт' }).click()
     await cancelled
     await expect(page.getByRole('alert')).toContainText('Расчёт отменён')
-    await expect.poll(pendingPreviewCount).toBe(0)
+    await expect.poll(pendingSaveCount).toBe(0)
     await expect(runButton).toBeEnabled()
     await expect(placement).toHaveCount(2)
     await page.getByRole('button', { name: 'Уместить поверхность' }).click()
@@ -505,7 +505,7 @@ test('saved project copies, manual edits, automatic run recovery and exports', a
     )
     await page.getByRole('button', { name: 'Рассчитать и сохранить', exact: true }).click()
     await expect(page.getByRole('alert')).toContainText('не более 500')
-    await expect.poll(pendingPreviewCount).toBe(0)
+    await expect.poll(pendingSaveCount).toBe(0)
     await expect(
         page.getByRole('button', { name: 'Рассчитать и сохранить', exact: true }),
     ).toBeEnabled()
@@ -632,7 +632,7 @@ test('saved project copies, manual edits, automatic run recovery and exports', a
     await page.unroute('**/placements')
     await page.getByRole('button', { name: 'Проверить статус' }).click()
     await expect(placement).toHaveCount(3)
-    await expect.poll(pendingPreviewCount).toBe(0)
+    await expect.poll(pendingSaveCount).toBe(0)
     await page.getByRole('button', { name: 'История', exact: true }).click()
     await expect(page.getByRole('table').getByRole('row')).toHaveCount(2)
 
@@ -682,7 +682,7 @@ test('saved project copies, manual edits, automatic run recovery and exports', a
     expect(await statusResponse.json()).toMatchObject({ status: 'completed', result: exactSaved })
     const response = await synchronized
     expect(response.status()).toBe(200)
-    await expect.poll(pendingPreviewCount).toBe(0)
+    await expect.poll(pendingSaveCount).toBe(0)
     await expect(placement).toHaveCount(4)
     expect(directPosts).toBe(1)
     await page.unroute('**/nesting')

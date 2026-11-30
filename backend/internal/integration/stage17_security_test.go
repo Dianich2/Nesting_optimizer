@@ -83,27 +83,22 @@ func TestStage17SecurityBoundaries(t *testing.T) {
 	id := int(placement["id"].(float64))
 	key := uuid.NewString()
 	body := `{"algorithm":"baseline","patterns":[{"project_pattern_id":1,"quantity":1}],"allowed_rotations":[0],"keep_existing":true}`
-	preview, _ := send("POST", "/projects/1/surfaces/1/nesting/preview", body, 200, map[string]string{"Idempotency-Key": key})
+	send("POST", "/projects/1/surfaces/2/nesting", body, 200, map[string]string{"Idempotency-Key": key})
 	token = stranger
-	for _, path := range []string{"/projects/1", "/projects/1/surfaces/1", "/projects/1/patterns/1", fmt.Sprintf("/projects/1/placements/%d", id), "/projects/1/surfaces/1/placements", "/projects/1/surfaces/1/nesting/history", "/projects/1/surfaces/1/nesting/operations/" + key + "?kind=preview"} {
+	for _, path := range []string{"/projects/1", "/projects/1/surfaces/1", "/projects/1/patterns/1", fmt.Sprintf("/projects/1/placements/%d", id), "/projects/1/surfaces/1/placements", "/projects/1/surfaces/1/nesting/history", "/projects/1/surfaces/2/nesting/operations/" + key} {
 		send("GET", path, "", 404, nil)
 	}
 	send("PATCH", fmt.Sprintf("/projects/1/placements/%d", id), `{"x":70}`, 404, nil)
 	send("DELETE", fmt.Sprintf("/projects/1/placements/%d", id), "", 404, nil)
-	for _, suffix := range []string{"", "/preview"} {
-		send("POST", "/projects/1/surfaces/1/nesting"+suffix, body, 404, map[string]string{"Idempotency-Key": key})
-	}
-	send("DELETE", "/projects/1/surfaces/1/nesting/operations/"+key+"?kind=preview", "", 404, nil)
-	f.counts(t, 1, 0)
-	token = owner
-	save := strings.TrimSuffix(body, "}") + `,"preview_id":"` + preview["preview_id"].(string) + `"}`
-	send("POST", "/projects/1/surfaces/1/nesting", save, 200, map[string]string{"Idempotency-Key": key})
-	send("POST", "/projects/1/surfaces/1/nesting", save, 200, map[string]string{"Idempotency-Key": key})
+	send("POST", "/projects/1/surfaces/1/nesting", body, 404, map[string]string{"Idempotency-Key": key})
+	send("DELETE", "/projects/1/surfaces/2/nesting/operations/"+key, "", 404, nil)
 	f.counts(t, 2, 1)
-	send("POST", "/projects/1/surfaces/2/nesting", body, 200, map[string]string{"Idempotency-Key": key})
+	token = owner
+	send("POST", "/projects/1/surfaces/1/nesting", body, 200, map[string]string{"Idempotency-Key": key})
+	send("POST", "/projects/1/surfaces/1/nesting", body, 200, map[string]string{"Idempotency-Key": key})
 	f.counts(t, 3, 2)
 	for _, bad := range []string{`{"algorithm":"baseline","patterns":[{"project_pattern_id":1,"quantity":501}],"allowed_rotations":[0]}`, `{"algorithm":"baseline","patterns":[{"project_pattern_id":1,"quantity":1}],"allowed_rotations":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36]}`, `{"x":NaN}`} {
-		send("POST", "/projects/1/surfaces/1/nesting/preview", bad, 400, map[string]string{"Idempotency-Key": uuid.NewString()})
+		send("POST", "/projects/1/surfaces/1/nesting", bad, 400, map[string]string{"Idempotency-Key": uuid.NewString()})
 	}
 	f.counts(t, 3, 2)
 	token = ""
@@ -120,7 +115,7 @@ func TestStage17SecurityBoundaries(t *testing.T) {
 	send("POST", "/auth/browser/logout", "", 204, map[string]string{"Origin": cfg.HTTP.BrowserOrigin, "Cookie": cookie})
 	token = ""
 	send("POST", "/auth/browser/refresh", "", 401, map[string]string{"Origin": cfg.HTTP.BrowserOrigin, "Cookie": cookie})
-	t.Log("SECURITY actual JWT/expiry/signature/owner/kind-scope/surface-scope/production-cookie/CSRF/logout PASS")
+	t.Log("SECURITY actual JWT/expiry/signature/owner/surface-scope/production-cookie/CSRF/logout PASS")
 }
 
 func TestStage17OwnerChangeCannotCommit(t *testing.T) {

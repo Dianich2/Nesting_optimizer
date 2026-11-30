@@ -1,7 +1,13 @@
 import { classifySaveFailure } from './saveRecovery.ts'
 import type { SaveOutcome } from './saveRecovery'
 import { ApiError } from '../../shared/api/http.ts'
-import type { NestingOperationStatus, NestingRequest, NestingResult, Placement, Request } from './api'
+import type {
+    NestingOperationStatus,
+    NestingRequest,
+    NestingResult,
+    Placement,
+    Request,
+} from './api'
 
 export const nestingRequestTimeout = 130_000
 
@@ -68,7 +74,8 @@ export async function reconcileSavedNesting(
     return {
         status: 'unknown',
         error: postError,
-        operationStatus: status.status === 'running' ? 'running' : 'unknown',
+        operationStatus:
+            status.status === 'running' || status.status === 'unknown' ? status.status : undefined,
     }
 }
 
@@ -92,15 +99,21 @@ async function synchronizeSavedNesting(
     return { status: 'synchronized' }
 }
 
-export interface PendingNesting {
+interface PendingOperationIdentity {
     confirmed?: true
-    kind?: 'preview'
     key: string
     userId: number
     projectId: number
     surfaceId: number
+}
+
+export interface PendingSave extends PendingOperationIdentity {
+    statusOnly?: never
     request: NestingRequest
 }
+
+export type PendingNesting =
+    PendingSave | (PendingOperationIdentity & { statusOnly: true; algorithm?: string })
 
 function isNestingKey(value: unknown): value is string {
     return (
@@ -119,18 +132,40 @@ export function readPendingNesting(
     try {
         const raw: unknown = JSON.parse(sessionStorage.getItem(storageKey) ?? 'null')
         if (!raw || typeof raw !== 'object') return null
-        const value = raw as Partial<PendingNesting>
-        const input = value.request
+        const value = raw as Partial<PendingOperationIdentity> & {
+            kind?: unknown
+            request?: Partial<NestingRequest>
+            statusOnly?: unknown
+            algorithm?: unknown
+        }
         if (
             (value.confirmed !== undefined && value.confirmed !== true) ||
-            // Retired calculation-only requests cannot write placements.
-            // Do not recover them as saving operations.
+            // Old calculate-only records used a separate operation table.
             value.kind !== undefined ||
             value.userId !== userId ||
             value.projectId !== projectId ||
             value.surfaceId !== surfaceId ||
-            !isNestingKey(value.key) ||
+            !isNestingKey(value.key)
+        )
+            return null
+        const identity = { key: value.key, userId, projectId, surfaceId }
+        const confirmation = value.confirmed ? { confirmed: true as const } : {}
+        const input = value.request
+        // The retired exact-save payload can identify an ordinary save that
+        // already reached the server. Keep only identity for GET recovery.
+        if (value.statusOnly === true || (input && Object.hasOwn(input, 'preview_id'))) {
+            const algorithm = value.statusOnly === true ? value.algorithm : input?.algorithm
+            return {
+                ...identity,
+                ...confirmation,
+                statusOnly: true,
+                ...(typeof algorithm === 'string' ? { algorithm } : {}),
+            }
+        }
+        if (
+            value.statusOnly !== undefined ||
             !input ||
+            typeof input.algorithm !== 'string' ||
             !['baseline', 'nfp_greedy', 'genetic', 'simulated_annealing', 'hybrid'].includes(
                 input.algorithm,
             ) ||
@@ -150,11 +185,10 @@ export function readPendingNesting(
             input.allowed_rotations.length > 36 ||
             !input.allowed_rotations.every(
                 (angle) => Number.isFinite(angle) && angle >= 0 && angle < 360,
-            ) ||
-            (input.preview_id !== undefined && !isNestingKey(input.preview_id))
+            )
         )
             return null
-        return value as PendingNesting
+        return { ...identity, ...confirmation, request: input as NestingRequest }
     } catch {
         return null
     }

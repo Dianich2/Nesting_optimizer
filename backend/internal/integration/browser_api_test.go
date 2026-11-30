@@ -109,10 +109,8 @@ func TestBrowserAcceptanceAPI(t *testing.T) {
 	run := uc.NewRunNestingUseCase(postgres.NewProjectSurfaceRepository(scoped, codec), postgres.NewProjectPatternRepository(scoped, codec), postgres.NewPlacementRepository(scoped, codec), sf.NewEngine(), registry, postgres.NewNestingUnitOfWork(db, codec))
 	run.Transactions = scoped
 	run.Budgets = scoped
-	run.Previews = postgres.NewNestingPreviewRepository(scoped)
 	run.History = postgres.NewNestingRunRepository(scoped)
 	run.Operations = postgres.NewNestingOperationRepository(scoped)
-	run.PreviewOperations = postgres.NewPreviewOperationRepository(scoped)
 	deps.RunNestingUseCase = run
 	app := transport.NewRouter(deps, cfg)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")

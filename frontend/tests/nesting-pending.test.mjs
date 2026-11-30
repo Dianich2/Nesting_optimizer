@@ -50,7 +50,6 @@ test('malformed and legacy unowned pending requests are rejected', (t) => {
         },
         { ...record, request: { ...record.request, allowed_rotations: [null] } },
         { ...record, request: { ...record.request, keep_existing: 'false' } },
-        { ...record, request: { ...record.request, preview_id: {} } },
     ]) {
         storage.getItem = () => JSON.stringify(value)
         assert.equal(readPendingNesting('key', 7, 1, 2), null)
@@ -73,15 +72,25 @@ test('retired preview pending is never recovered as a saving operation', (t) => 
     assert.equal(readPendingNesting('key', 7, 1, 2), null)
 })
 
-test('legacy saving operation retains its original request and key', (t) => {
+test('legacy exact saves can recover by key without a replayable request', (t) => {
     const storage = installStorage(t)
-    const saved = {
-        ...record,
-        request: { ...record.request, preview_id: '22222222-2222-4222-8222-222222222222' },
+    const { request, ...scope } = record
+    for (const id of ['22222222-2222-4222-8222-222222222222', null, false, '', {}]) {
+        storage.getItem = () =>
+            JSON.stringify({ ...record, request: { ...request, preview_id: id } })
+        assert.deepEqual(readPendingNesting('key', 7, 1, 2), {
+            ...scope,
+            statusOnly: true,
+            algorithm: request.algorithm,
+        })
+        assert.equal(readPendingNesting('key', 8, 1, 2), null)
     }
-    storage.getItem = () => JSON.stringify(saved)
-    assert.deepEqual(readPendingNesting('key', 7, 1, 2), saved)
-    assert.equal(readPendingNesting('key', 8, 1, 2), null)
+    storage.getItem = () => JSON.stringify({ ...scope, statusOnly: true, confirmed: true })
+    assert.deepEqual(readPendingNesting('key', 7, 1, 2), {
+        ...scope,
+        statusOnly: true,
+        confirmed: true,
+    })
 })
 
 test('confirmed save survives reload but cannot masquerade as preview', (t) => {

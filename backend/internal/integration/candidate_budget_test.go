@@ -72,10 +72,8 @@ func nativeAlgorithmUseCase(t *testing.T, f nestingFixture, a opt.Algorithm, sol
 	run := uc.NewRunNestingUseCase(postgres.NewProjectSurfaceRepository(f.scoped, codec), postgres.NewProjectPatternRepository(f.scoped, codec), postgres.NewPlacementRepository(f.scoped, codec), sf.NewEngine(), registry, postgres.NewNestingUnitOfWork(f.db, codec))
 	run.Transactions = f.scoped
 	run.Budgets = f.scoped
-	run.Previews = postgres.NewNestingPreviewRepository(f.scoped)
 	run.History = postgres.NewNestingRunRepository(f.scoped)
 	run.Operations = postgres.NewNestingOperationRepository(f.scoped)
-	run.PreviewOperations = postgres.NewPreviewOperationRepository(f.scoped)
 	return run
 }
 func regularTestPolygon(n int, x, y, r float64) dg.Polygon {
@@ -115,42 +113,39 @@ func TestCandidateBudgetHTTPPreservesLayout(t *testing.T) {
 				app.Use(func(c fiber.Ctx) error { c.Locals(middleware.UserIDLocalKey, int64(1)); return c.Next() })
 				h := handler.NewNestingHandler(run)
 				app.Post("/projects/:project_id/surfaces/:project_surface_id/nesting", h.Run)
-				app.Post("/projects/:project_id/surfaces/:project_surface_id/nesting/preview", h.Preview)
 				body, e := json.Marshal(dto.RunNestingRequest{Algorithm: string(a), Patterns: []dto.RunNestingPatternRequest{{ProjectPatternID: 1, Quantity: 1}}, AllowedRotations: []float64{0, 90, 180, 270}, KeepExisting: keep})
 				if e != nil {
 					t.Fatal(e)
 				}
-				for _, suffix := range []string{"/preview", ""} {
-					key := uuid.NewString()
-					for repeat := 0; repeat < 2; repeat++ {
-						req := httptest.NewRequest("POST", "/projects/1/surfaces/1/nesting"+suffix, bytes.NewReader(body))
-						req.Header.Set("Content-Type", "application/json")
-						req.Header.Set("Idempotency-Key", key)
-						response, e := app.Test(req, fiber.TestConfig{Timeout: 10 * time.Second})
-						if e != nil {
-							t.Fatal(e)
-						}
-						var data struct {
-							Error struct {
-								Code string `json:"code"`
-							} `json:"error"`
-						}
-						e = json.NewDecoder(response.Body).Decode(&data)
-						_ = response.Body.Close()
-						if e != nil || response.StatusCode != 400 || data.Error.Code != "validation_error" {
-							t.Fatalf("budget HTTP status=%d code=%s err=%v", response.StatusCode, data.Error.Code, e)
-						}
-						f.counts(t, 1, 0)
+				key := uuid.NewString()
+				for repeat := 0; repeat < 2; repeat++ {
+					req := httptest.NewRequest("POST", "/projects/1/surfaces/1/nesting", bytes.NewReader(body))
+					req.Header.Set("Content-Type", "application/json")
+					req.Header.Set("Idempotency-Key", key)
+					response, e := app.Test(req, fiber.TestConfig{Timeout: 10 * time.Second})
+					if e != nil {
+						t.Fatal(e)
 					}
+					var data struct {
+						Error struct {
+							Code string `json:"code"`
+						} `json:"error"`
+					}
+					e = json.NewDecoder(response.Body).Decode(&data)
+					_ = response.Body.Close()
+					if e != nil || response.StatusCode != 400 || data.Error.Code != "validation_error" {
+						t.Fatalf("budget HTTP status=%d code=%s err=%v", response.StatusCode, data.Error.Code, e)
+					}
+					f.counts(t, 1, 0)
 				}
-				if calls.Load() != 2 {
+				if calls.Load() != 1 {
 					t.Fatalf("idempotent budget failure recomputed: %d", calls.Load())
 				}
-				var id, ready int
+				var id, completed int
 				requireProcessGet(t, f.db, &id, "SELECT id FROM placements")
-				requireProcessGet(t, f.db, &ready, "SELECT count(*) FROM nesting_previews")
-				if id != 99 || ready != 0 {
-					t.Fatal("complexity changed existing layout/ready preview")
+				requireProcessGet(t, f.db, &completed, "SELECT count(*) FROM nesting_operations WHERE state='completed'")
+				if id != 99 || completed != 0 {
+					t.Fatal("complexity changed existing layout or marked the operation completed")
 				}
 				ctx, cancel := context.WithCancel(t.Context())
 				cancel()

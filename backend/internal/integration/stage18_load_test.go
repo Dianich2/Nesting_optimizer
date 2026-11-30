@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"reflect"
 	sf "server_nesting_optimizer/internal/geometry/simplefeatures"
 	uc "server_nesting_optimizer/internal/usecase/nesting"
 	"sort"
@@ -252,9 +253,6 @@ func TestStage18MixedLoad(t *testing.T) {
 						case 5, 6, 7:
 							method = "POST"
 							path = base + "/nesting"
-							if i%10 != 5 {
-								path += "/preview"
-							}
 							key = uuid.NewString()
 							algorithm := "baseline"
 							if os.Getenv("NESTING_STAGE18_SOAK") == "1" {
@@ -271,26 +269,11 @@ func TestStage18MixedLoad(t *testing.T) {
 							t.Errorf("unexpected HTTP outcome endpoint=%s status=%d network=%v", s.Endpoint, s.Status, s.Error)
 							return
 						}
-						if i%10 == 7 && key != "" && s.Status == 200 {
-							id, ok := r["preview_id"].(string)
-							if !ok {
-								t.Error("preview has no id")
-								return
-							}
-							saveBody := strings.TrimSuffix(body, "}") + `,"preview_id":"` + id + `"}`
-							saveKey := uuid.NewString()
-							saved, _ := call(api.base, "POST", base+"/nesting", saveKey, saveBody)
-							record(saved)
-							if saved.Status == 503 {
-								again, _ := call(api.base, "POST", base+"/nesting", saveKey, saveBody)
-								record(again)
-								if again.Status != 503 {
-									t.Errorf("overload save replay status=%d", again.Status)
-									return
-								}
-							}
-							if saved.Status != 200 && saved.Status != 409 && saved.Status != 503 {
-								t.Errorf("exact preview save status=%d network=%v", saved.Status, saved.Error)
+						if key != "" && s.Status == 503 {
+							again, _ := call(api.base, method, path, key, body)
+							record(again)
+							if again.Error || again.Status != 503 {
+								t.Errorf("overload save replay status=%d network=%v", again.Status, again.Error)
 								return
 							}
 						}
@@ -302,9 +285,9 @@ func TestStage18MixedLoad(t *testing.T) {
 									retryTarget = a.base
 								}
 							}
-							duplicate, _ := call(retryTarget, method, path, key, body)
+							duplicate, replay := call(retryTarget, method, path, key, body)
 							record(duplicate)
-							if duplicate.Status != 200 {
+							if duplicate.Error || duplicate.Status != 200 || !reflect.DeepEqual(r, replay) {
 								t.Error("durable replay failed")
 							}
 						}
@@ -444,7 +427,7 @@ func auditLoadState(t *testing.T, f nestingFixture) {
 		Name string
 		Rows int64
 	}
-	for _, table := range []string{"nesting_operations", "nesting_preview_operations", "nesting_previews", "nesting_runs"} {
+	for _, table := range []string{"nesting_operations", "nesting_runs"} {
 		var count int64
 		requireProcessGet(t, f.db, &count, "SELECT count(*) FROM "+table)
 		sizes = append(sizes, struct {
@@ -551,7 +534,7 @@ func auditRetainedLoadResults(t *testing.T, f nestingFixture) {
 	if completed != runs {
 		t.Fatalf("atomic durable history: completed=%d runs=%d", completed, runs)
 	}
-	rows, e := f.db.Queryx(`SELECT o.response,ST_AsBinary(s.geometry) FROM nesting_operations o JOIN project_surfaces s ON s.id=o.project_surface_id WHERE o.state='completed' UNION ALL SELECT o.response,ST_AsBinary(s.geometry) FROM nesting_preview_operations o JOIN project_surfaces s ON s.id=o.project_surface_id WHERE o.state='completed'`)
+	rows, e := f.db.Queryx(`SELECT o.response,ST_AsBinary(s.geometry) FROM nesting_operations o JOIN project_surfaces s ON s.id=o.project_surface_id WHERE o.state='completed'`)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -705,31 +688,23 @@ func TestStage18IndependentOwners(t *testing.T) {
 	}
 	paths := []string{"/projects/1/surfaces/1/nesting", "/projects/2/surfaces/3/nesting"}
 	apis := []*processAPI{a, b}
-	for _, preview := range []bool{false, true} {
+	for _, keep := range []bool{false, true} {
 		key := uuid.NewString()
 		bodies := make([]string, 2)
 		results := make([]processReply, 2)
 		var wg sync.WaitGroup
 		for i := 0; i < 2; i++ {
-			bodies[i] = fmt.Sprintf(`{"algorithm":"baseline","patterns":[{"project_pattern_id":%d,"quantity":2}],"allowed_rotations":[0,90],"keep_existing":%v}`, i+1, preview)
+			bodies[i] = fmt.Sprintf(`{"algorithm":"baseline","patterns":[{"project_pattern_id":%d,"quantity":2}],"allowed_rotations":[0,90],"keep_existing":%v}`, i+1, keep)
 			wg.Add(1)
 			go func(i int) {
 				defer wg.Done()
-				path := paths[i]
-				if preview {
-					path += "/preview"
-				}
-				results[i] = processRequest(apis[i].base, tokens[i], "POST", path, key, bodies[i])
+				results[i] = processRequest(apis[i].base, tokens[i], "POST", paths[i], key, bodies[i])
 			}(i)
 		}
 		wg.Wait()
 		for i, r := range results {
 			requireProcessStatus(t, r, 200)
-			path := paths[i]
-			if preview {
-				path += "/preview"
-			}
-			replayed := processRequest(apis[1-i].base, tokens[i], "POST", path, key, bodies[i])
+			replayed := processRequest(apis[1-i].base, tokens[i], "POST", paths[i], key, bodies[i])
 			requireProcessStatus(t, replayed, 200)
 			left, _ := json.Marshal(r.body)
 			right, _ := json.Marshal(replayed.body)
@@ -737,11 +712,6 @@ func TestStage18IndependentOwners(t *testing.T) {
 				t.Fatal("cross-process owner replay changed result")
 			}
 			requireProcessStatus(t, processRequest(apis[i].base, tokens[1-i], "GET", paths[i]+"/operations/"+key, "", ""), 404)
-			if preview {
-				save := strings.TrimSuffix(bodies[i], "}") + `,"preview_id":"` + r.body["preview_id"].(string) + `"}`
-				requireProcessStatus(t, processRequest(apis[1-i].base, tokens[i], "POST", paths[i], key, save), 200)
-				requireProcessStatus(t, processRequest(apis[i].base, tokens[i], "POST", paths[i], key, save), 200)
-			}
 		}
 	}
 	f.counts(t, 8, 4)

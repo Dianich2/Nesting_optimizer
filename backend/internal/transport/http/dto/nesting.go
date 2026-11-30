@@ -16,7 +16,6 @@ type RunNestingUnplacedPatternResponse struct {
 }
 
 type RunNestingRequest struct {
-	PreviewID        string                     `json:"preview_id,omitempty"`
 	Algorithm        string                     `json:"algorithm"`
 	Patterns         []RunNestingPatternRequest `json:"patterns"`
 	AllowedRotations []float64                  `json:"allowed_rotations"`
@@ -46,11 +45,9 @@ type RunNestingMetricsResponse struct {
 }
 
 type RunNestingResponse struct {
-	PreviewID        string                              `json:"preview_id,omitempty"`
-	PreviewExpiresAt *time.Time                          `json:"preview_expires_at,omitempty"`
-	Placements       []RunNestingPlacementResponse       `json:"placements"`
-	Unplaced         []RunNestingUnplacedPatternResponse `json:"unplaced"`
-	Metrics          RunNestingMetricsResponse           `json:"metrics"`
+	Placements []RunNestingPlacementResponse       `json:"placements"`
+	Unplaced   []RunNestingUnplacedPatternResponse `json:"unplaced"`
+	Metrics    RunNestingMetricsResponse           `json:"metrics"`
 }
 
 type NestingHistoryItem struct {
