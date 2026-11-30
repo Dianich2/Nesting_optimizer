@@ -19,19 +19,61 @@ func NewNestingOperationRepository(db DBTX) *NestingOperationRepository {
 	return &NestingOperationRepository{db: db}
 }
 
-func (r *NestingOperationRepository) Reserve(ctx context.Context, surfaceID int64, key uuid.UUID, hash []byte, token uuid.UUID, expires time.Time) (bool, error) {
-	result, err := r.db.ExecContext(ctx, `INSERT INTO nesting_operations(project_surface_id,operation_key,request_hash,response,state,lease_token,lease_expires_at)
-        VALUES($1,$2,$3,'{"Status":"running"}','running',$4,clock_timestamp()+($5*interval '1 millisecond')) ON CONFLICT DO NOTHING`, surfaceID, key, hash, token, max(int64(0), time.Until(expires).Milliseconds()))
-	if err != nil {
-		return false, err
+func (r *NestingOperationRepository) Reserve(ctx context.Context, surfaceID int64, key uuid.UUID, hash []byte, token uuid.UUID, expires time.Time, inputs ...nestingcase.RunNestingInput) (bool, error) {
+	var parameters any
+	var algorithm string
+	var keep bool
+	var requested int
+	if len(inputs) > 0 {
+		input := inputs[0]
+		encoded, err := json.Marshal(input)
+		if err != nil {
+			return false, err
+		}
+		parameters = string(encoded)
+		algorithm = string(input.Algorithm)
+		keep = input.KeepExisting
+		for _, p := range input.Patterns {
+			requested += p.Quantity
+		}
 	}
-	count, err := result.RowsAffected()
-	return count == 1, err
+	var owned bool
+	err := r.db.GetContext(ctx, &owned, `WITH registered AS (
+ INSERT INTO nesting_operations(project_surface_id,operation_key,request_hash,response,state,lease_token,lease_expires_at)
+ VALUES($1,$2,$3,'{"Status":"running"}','running',$4,clock_timestamp()+($5*interval '1 millisecond')) ON CONFLICT DO NOTHING RETURNING project_surface_id,operation_key
+ ), history AS (
+ INSERT INTO nesting_runs(project_surface_id,operation_key,algorithm,keep_existing,requested_count,parameters,status,started_at)
+ SELECT project_surface_id,operation_key,$7,$8,$9,$6::jsonb,'running',clock_timestamp() FROM registered WHERE $6::jsonb IS NOT NULL RETURNING id
+ ) SELECT EXISTS(SELECT 1 FROM registered)`, surfaceID, key, hash, token, max(int64(0), time.Until(expires).Milliseconds()), parameters, algorithm, keep, requested)
+	return owned, err
+}
+
+// FinalizeExpired is shared by status reads and can be called by a future worker.
+// A single statement locks the operation first and updates its history atomically.
+func (r *NestingOperationRepository) FinalizeExpired(ctx context.Context, surfaceID int64, key uuid.UUID) error {
+	return r.finalizeExpired(ctx, surfaceID, &key, 0, 0)
+}
+
+// FinalizeExpiredForSurface reconciles abandoned jobs before listing history.
+// Ownership is checked in the statement itself, not only by the caller.
+func (r *NestingOperationRepository) FinalizeExpiredForSurface(ctx context.Context, userID, projectID, surfaceID int64) error {
+	return r.finalizeExpired(ctx, surfaceID, nil, userID, projectID)
+}
+
+func (r *NestingOperationRepository) finalizeExpired(ctx context.Context, surfaceID int64, key *uuid.UUID, userID, projectID int64) error {
+	_, err := r.db.ExecContext(ctx, `WITH expired AS (
+ UPDATE nesting_operations SET state='failed',response='{"Status":"failed","Failure":{"Code":"nesting_timeout","Message":"nesting execution timed out"}}'
+ WHERE project_surface_id=$1 AND state='running' AND lease_expires_at<=clock_timestamp()
+ AND (($2::uuid IS NOT NULL AND operation_key=$2::uuid) OR ($2::uuid IS NULL AND EXISTS(
+ SELECT 1 FROM project_surfaces s JOIN projects p ON p.id=s.project_id
+ WHERE s.id=$1 AND p.id=$3 AND p.user_id=$4))) RETURNING project_surface_id,operation_key
+ ) UPDATE nesting_runs n SET status='timeout',finished_at=clock_timestamp(),error_code='nesting_timeout',error_message='nesting execution timed out'
+ FROM expired e WHERE n.project_surface_id=e.project_surface_id AND n.operation_key=e.operation_key AND n.status='running'`, surfaceID, key, projectID, userID)
+	return err
 }
 
 func (r *NestingOperationRepository) Find(ctx context.Context, surfaceID int64, key uuid.UUID) ([]byte, *nestingcase.OperationStatus, error) {
-	_, err := r.db.ExecContext(ctx, `UPDATE nesting_operations SET state='failed',response='{"Status":"failed","Failure":{"Code":"nesting_timeout","Message":"nesting worker deadline expired; start a new operation"}}'
-		WHERE project_surface_id=$1 AND operation_key=$2 AND state='running' AND lease_expires_at <= clock_timestamp()`, surfaceID, key)
+	err := r.FinalizeExpired(ctx, surfaceID, key)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -58,17 +100,45 @@ func (r *NestingOperationRepository) Finish(ctx context.Context, surfaceID int64
 	if err != nil {
 		return err
 	}
-	result, err := r.db.ExecContext(ctx, `UPDATE nesting_operations SET state=$4,response=$5::jsonb
-        WHERE project_surface_id=$1 AND operation_key=$2 AND lease_token=$3 AND state='running'
-        AND ($4 <> 'completed' OR (NOT cancel_requested AND lease_expires_at > clock_timestamp()))`, surfaceID, key, token, status.Status, string(response))
+	var metrics any
+	if status.Result != nil {
+		encoded, e := json.Marshal(status.Result.Metrics)
+		if e != nil {
+			return e
+		}
+		metrics = string(encoded)
+	}
+	var duration int64
+	if status.Result != nil {
+		duration = status.Result.ComputationMS
+	}
+	var finalized bool
+	err = r.db.GetContext(ctx, &finalized, `WITH finalized AS (
+ UPDATE nesting_operations SET state=$4,response=CASE
+ WHEN $4='failed' AND lease_expires_at<=clock_timestamp() THEN '{"Status":"failed","Failure":{"Code":"nesting_timeout","Message":"nesting execution timed out"}}'::jsonb
+ WHEN $4='failed' AND cancel_requested THEN '{"Status":"failed","Failure":{"Code":"nesting_cancelled","Message":"nesting was cancelled"}}'::jsonb
+ ELSE $5::jsonb END
+ WHERE project_surface_id=$1 AND operation_key=$2 AND lease_token=$3 AND state='running'
+ AND ($4<>'completed' OR (NOT cancel_requested AND lease_expires_at>clock_timestamp()))
+ RETURNING project_surface_id,operation_key,state,response
+ ), history AS (
+ UPDATE nesting_runs n SET status=CASE WHEN f.state='completed' THEN 'completed' WHEN f.response->'Failure'->>'Code'='nesting_cancelled' THEN 'cancelled' WHEN f.response->'Failure'->>'Code'='nesting_timeout' THEN 'timeout' ELSE 'failed' END,
+ finished_at=clock_timestamp(),
+ placed_count=CASE WHEN f.state='completed' THEN ($6::jsonb->>'PlacedCount')::integer END,
+ surface_area=CASE WHEN f.state='completed' THEN ($6::jsonb->>'SurfaceArea')::float8 END,
+ placed_area=CASE WHEN f.state='completed' THEN ($6::jsonb->>'PlacedArea')::float8 END,
+ utilization=CASE WHEN f.state='completed' THEN ($6::jsonb->>'Utilization')::float8 END,
+ duration_ms=CASE WHEN f.state='completed' THEN $7::bigint END,
+ error_code=CASE WHEN f.state='failed' THEN f.response->'Failure'->>'Code' END,
+ error_message=CASE WHEN f.state='failed' THEN f.response->'Failure'->>'Message' END
+ FROM finalized f WHERE n.project_surface_id=f.project_surface_id AND n.operation_key=f.operation_key AND n.status='running'
+ RETURNING n.id
+ ) SELECT EXISTS(SELECT 1 FROM finalized)`, surfaceID, key, token, status.Status, string(response), metrics, duration)
+
 	if err != nil {
 		return err
 	}
-	count, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if count != 1 {
+	if !finalized {
 		var row struct {
 			Cancelled bool `db:"cancel_requested"`
 			Expired   bool `db:"expired"`
@@ -80,11 +150,11 @@ func (r *NestingOperationRepository) Finish(ctx context.Context, surfaceID int64
 		if lookup != nil {
 			return lookup
 		}
-		if row.Cancelled {
-			return &apperror.AppError{Code: apperror.AppCodeCancelled, Message: "nesting was cancelled"}
-		}
 		if row.Expired {
 			return &apperror.AppError{Code: apperror.AppCodeTimeout, Message: "nesting execution timed out"}
+		}
+		if row.Cancelled {
+			return &apperror.AppError{Code: apperror.AppCodeCancelled, Message: "nesting was cancelled"}
 		}
 		return &apperror.AppError{Code: apperror.AppCodeInterrupted, Message: "nesting operation is no longer active"}
 	}

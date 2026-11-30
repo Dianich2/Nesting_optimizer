@@ -1,6 +1,7 @@
 package nesting
 
 import (
+	"github.com/google/uuid"
 	domaingeometry "server_nesting_optimizer/internal/domain/geometry"
 	"server_nesting_optimizer/internal/nesting"
 	"time"
@@ -14,6 +15,7 @@ type RunNestingPatternInput struct {
 }
 
 type RunNestingInput struct {
+	OperationKey     uuid.UUID `json:"-"`
 	Algorithm        nesting.Algorithm
 	UserID           int64
 	ProjectID        int64
@@ -36,7 +38,8 @@ type PlacementItem struct {
 }
 
 type RunNestingOutput struct {
-	Placements []PlacementItem
-	Unplaced   []nesting.UnplacedPattern
-	Metrics    nesting.Metrics
+	ComputationMS int64 `json:"-"`
+	Placements    []PlacementItem
+	Unplaced      []nesting.UnplacedPattern
+	Metrics       nesting.Metrics
 }

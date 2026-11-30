@@ -51,16 +51,22 @@ type RunNestingResponse struct {
 }
 
 type NestingHistoryItem struct {
+	OperationKey   *string         `json:"operation_key"`
+	Status         string          `json:"status"`
+	StartedAt      *time.Time      `json:"started_at"`
+	FinishedAt     *time.Time      `json:"finished_at"`
+	ErrorCode      *string         `json:"error_code"`
+	ErrorMessage   *string         `json:"error_message"`
 	Parameters     json.RawMessage `json:"parameters,omitempty" swaggertype:"object"`
 	ID             int64           `json:"id"`
 	Algorithm      string          `json:"algorithm"`
 	KeepExisting   bool            `json:"keep_existing"`
 	RequestedCount int             `json:"requested_count"`
-	PlacedCount    int             `json:"placed_count"`
-	SurfaceArea    float64         `json:"surface_area"`
-	PlacedArea     float64         `json:"placed_area"`
-	Utilization    float64         `json:"utilization"`
-	DurationMS     int64           `json:"duration_ms"`
+	PlacedCount    *int            `json:"placed_count"`
+	SurfaceArea    *float64        `json:"surface_area"`
+	PlacedArea     *float64        `json:"placed_area"`
+	Utilization    *float64        `json:"utilization"`
+	DurationMS     *int64          `json:"duration_ms"`
 	CreatedAt      time.Time       `json:"created_at"`
 }
 

@@ -133,7 +133,8 @@ func TestStage17OwnerChangeCannotCommit(t *testing.T) {
 	if err := <-done; err == nil {
 		t.Fatal("old owner committed after ownership change")
 	}
-	f.counts(t, 1, 0)
+	f.counts(t, 1, 1)
+	f.historyStatuses(t, "failed")
 	var id int
 	requireProcessGet(t, f.db, &id, "SELECT id FROM placements")
 	if id != 99 {

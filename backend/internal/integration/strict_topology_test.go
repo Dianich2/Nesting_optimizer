@@ -119,8 +119,8 @@ func TestStrictTopologyManualAndNestingAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A deliberately buggy optimizer returns the old illegal result. Validation
-	// must reject before publishing history or partial placements.
-	for _, keep := range []bool{false, true} {
+	// must reject without publishing completed history or partial placements.
+	for attempt, keep := range []bool{false, true} {
 		result := original.Result
 		quantity := 2
 		if keep {
@@ -157,7 +157,7 @@ func TestStrictTopologyManualAndNestingAPI(t *testing.T) {
 			if decodeErr != nil || res.StatusCode != 500 || failure.Error.Code != "internal_error" {
 				t.Fatalf("invalid optimizer response: status%d code%s err%v", res.StatusCode, failure.Error.Code, decodeErr)
 			}
-			f.counts(t, 1, 0)
+			f.counts(t, 1, attempt+1)
 		}
 		if solver.calls.Load() != 1 {
 			t.Fatalf("failed replay recomputed: %d", solver.calls.Load())
@@ -174,7 +174,8 @@ func TestStrictTopologyManualAndNestingAPI(t *testing.T) {
 	request("POST", "/projects/1/surfaces/1/placements", body(opt.Placement{X: 10, Y: 10}), 201)
 	request("POST", "/projects/1/surfaces/1/placements", body(opt.Placement{X: 12, Y: 10}), 201)
 	request("POST", "/projects/1/surfaces/1/placements", body(opt.Placement{X: math.Nextafter(8, 10), Y: 10}), 409)
-	f.counts(t, 2, 0)
+	f.counts(t, 2, 2)
+	f.historyStatuses(t, "failed", "failed")
 }
 
 func TestStrictTransitionPostGIS(t *testing.T) {

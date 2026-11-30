@@ -10,5 +10,6 @@ const createNestingRun = `
     RETURNING
         id, project_surface_id, algorithm, keep_existing,
         requested_count, placed_count, surface_area, placed_area,
-        utilization, duration_ms, created_at, parameters
+        utilization, duration_ms, created_at, parameters,
+        operation_key, status, started_at, finished_at, error_code, error_message
 `

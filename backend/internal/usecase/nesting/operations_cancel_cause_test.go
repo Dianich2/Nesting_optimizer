@@ -16,7 +16,7 @@ type monitorFailureOperationRepo struct {
 	terminal OperationStatus
 }
 
-func (r *monitorFailureOperationRepo) Reserve(context.Context, int64, uuid.UUID, []byte, uuid.UUID, time.Time) (bool, error) {
+func (r *monitorFailureOperationRepo) Reserve(context.Context, int64, uuid.UUID, []byte, uuid.UUID, time.Time, ...RunNestingInput) (bool, error) {
 	return true, nil
 }
 

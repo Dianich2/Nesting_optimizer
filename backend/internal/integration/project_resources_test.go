@@ -280,15 +280,17 @@ func TestProjectResourcesAPI(t *testing.T) {
 		simplefeatures.NewEngine(), registry, postgres.NewNestingUnitOfWork(scoped, codec),
 	)
 	invalidRun.Transactions = scopedDB
+	invalidRun.Operations = postgres.NewNestingOperationRepository(scopedDB)
 	app.Post("/invalid/projects/:project_id/surfaces/:project_surface_id/nesting", handler.NewNestingHandler(invalidRun).Run)
 	must("POST", "/invalid"+surfacePath+"/nesting", fmt.Sprintf(`{"algorithm":"baseline","patterns":[{"project_pattern_id":%d,"quantity":1}],"allowed_rotations":[0],"keep_existing":false}`, ids["patterns"][0]), 500)
 	if after := must("GET", surfacePath+"/placements", "", 200); !reflect.DeepEqual(after, restored) {
 		t.Fatalf("invalid replacement changed saved geometry: %v", after)
 	}
 	var runCount int
-	if err := scoped.Get(&runCount, "SELECT count(*) FROM nesting_runs"); err != nil || runCount != 0 {
-		t.Fatalf("invalid result created a run: %d, %v", runCount, err)
+	if err := scoped.Get(&runCount, "SELECT count(*) FROM nesting_runs"); err != nil || runCount != 1 {
+		t.Fatalf("invalid result did not create exactly one failed run: %d, %v", runCount, err)
 	}
+	nestingFixture{db: scoped}.historyStatuses(t, "failed")
 
 	cancelOptimizer := waitingLayoutOptimizer{started: make(chan struct{}, 1)}
 	cancelRegistry, err := optimizer.NewOptimizerRegistry(map[optimizer.Algorithm]optimizer.Optimizer{
@@ -336,9 +338,10 @@ func TestProjectResourcesAPI(t *testing.T) {
 	if after := must("GET", surfacePath+"/placements", "", 200); !reflect.DeepEqual(after, restored) {
 		t.Fatalf("cancelled execution changed placements: %v", after)
 	}
-	if err := scoped.Get(&runCount, "SELECT count(*) FROM nesting_runs"); err != nil || runCount != 0 {
-		t.Fatalf("cancelled execution created history: %d, %v", runCount, err)
+	if err := scoped.Get(&runCount, "SELECT count(*) FROM nesting_runs"); err != nil || runCount != 2 {
+		t.Fatalf("cancelled execution history: %d, %v", runCount, err)
 	}
+	nestingFixture{db: scoped}.historyStatuses(t, "failed", "cancelled")
 
 	for _, path := range []string{surfacePath, patternPath} {
 		must("PATCH", path, `{"geometry":`+polygon(20)+`}`, 409)
@@ -356,8 +359,8 @@ func TestProjectResourcesAPI(t *testing.T) {
 		saveStarted := time.Now()
 		output := must("POST", surfacePath+"/nesting", body, 200)
 		t.Logf("%s saved=%s", algorithm, time.Since(saveStarted))
-		if err := scoped.Get(&runCount, "SELECT count(*) FROM nesting_runs"); err != nil || runCount != expectedRuns+1 {
-			t.Fatalf("%s history count: %d, %v", algorithm, runCount, err)
+		if err := scoped.Get(&runCount, "SELECT count(*) FROM nesting_runs WHERE status='completed'"); err != nil || runCount != expectedRuns+1 {
+			t.Fatalf("%s completed history count: %d, %v", algorithm, runCount, err)
 		}
 		metrics := output["metrics"].(map[string]any)
 		if metrics["surface_area"].(float64) != 9600 {
@@ -430,6 +433,12 @@ func TestProjectResourcesAPI(t *testing.T) {
 	historySecond := must("GET", surfacePath+"/nesting/history?page=2&page_size=2", "", 200)
 	firstPage := historyFirst["items"].([]any)
 	secondPage := historySecond["items"].([]any)
+	if len(firstPage) == 2 {
+		failed := firstPage[0].(map[string]any)
+		if failed["status"] != "failed" || failed["operation_key"] != rejectedKey || failed["placed_count"] != nil || failed["duration_ms"] != nil || failed["utilization"] != nil || failed["error_code"] == nil {
+			t.Fatalf("invalid failed history response: %v", failed)
+		}
+	}
 	if len(firstPage) != 2 || len(secondPage) != 2 || historyFirst["has_next"] != true ||
 		firstPage[1].(map[string]any)["id"].(float64) <= secondPage[0].(map[string]any)["id"].(float64) {
 		t.Fatalf("invalid history pagination: %v %v", historyFirst, historySecond)

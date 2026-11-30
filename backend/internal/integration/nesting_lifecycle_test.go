@@ -99,6 +99,29 @@ func (f nestingFixture) counts(t *testing.T, placements, runs int) {
 		t.Fatalf("placements=%d runs=%d, expected %d/%d", p, r, placements, runs)
 	}
 }
+
+// Assert the entire history, not just successful saves. This also detects
+// accidental duplicate rows and false completed states after rollback.
+func (f nestingFixture) historyStatuses(t *testing.T, expected ...string) {
+	t.Helper()
+	var actual []string
+	if err := f.db.Select(&actual, "SELECT status FROM nesting_runs"); err != nil {
+		t.Fatal(err)
+	}
+	want := make(map[string]int)
+	for _, status := range expected {
+		want[status]++
+	}
+	for _, status := range actual {
+		want[status]--
+	}
+	for _, count := range want {
+		if count != 0 {
+			t.Fatalf("history statuses=%v, expected %v", actual, expected)
+		}
+	}
+}
+
 func awaitStart(t *testing.T, g *gatedNesting) {
 	t.Helper()
 	select {
@@ -167,7 +190,8 @@ func TestNestingSnapshotRejectsConcurrentChanges(t *testing.T) {
 					if change == "add" {
 						count = 1
 					}
-					f.counts(t, count, 0)
+					f.counts(t, count, 1)
+					f.historyStatuses(t, "failed")
 				}
 			})
 		}
@@ -263,7 +287,12 @@ func TestNestingCancelledAndExpiredOperationsAreTerminal(t *testing.T) {
 			if ok, err := f.uc.CancelOperation(t.Context(), 1, 1, 1, key); err != nil || ok {
 				t.Fatalf("completed cancellation: %v %v", ok, err)
 			}
-			f.counts(t, 0, 0)
+			f.counts(t, 0, 1)
+			if kind == "cancel" {
+				f.historyStatuses(t, "cancelled")
+			} else {
+				f.historyStatuses(t, "timeout")
+			}
 		})
 	}
 }
@@ -273,7 +302,7 @@ func TestNestingSavingFailureRollsBackReplacement(t *testing.T) {
 	close(f.gate.release)
 	if _, err := f.db.Exec(`INSERT INTO placements(project_surface_id,project_pattern_id,x,y,rotation) VALUES(1,1,80,80,0);
         CREATE FUNCTION reject_run() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''injected save failure''; END';
-        CREATE TRIGGER reject_run BEFORE INSERT ON nesting_runs FOR EACH ROW EXECUTE FUNCTION reject_run();`); err != nil {
+        CREATE TRIGGER reject_run BEFORE UPDATE ON nesting_runs FOR EACH ROW WHEN (NEW.status = 'completed') EXECUTE FUNCTION reject_run();`); err != nil {
 		t.Fatal(err)
 	}
 	key := uuid.NewString()
@@ -281,7 +310,8 @@ func TestNestingSavingFailureRollsBackReplacement(t *testing.T) {
 	if err == nil {
 		t.Fatal("save failure not propagated")
 	}
-	f.counts(t, 1, 0)
+	f.counts(t, 1, 1)
+	f.historyStatuses(t, "failed")
 	var x float64
 	if err = f.db.Get(&x, "SELECT x FROM placements"); err != nil || x != 80 {
 		t.Fatalf("replacement did not roll back: %v %v", x, err)
@@ -318,7 +348,8 @@ func TestConcurrentNestingFinalCommits(t *testing.T) {
 				} else {
 					t.Fatalf("both failed: %v %v", a, b)
 				}
-				f.counts(t, 1, 1)
+				f.counts(t, 1, 2)
+				f.historyStatuses(t, "completed", "failed")
 			} else {
 				if a != nil || b != nil {
 					t.Fatalf("independent surface commits: %v %v", a, b)
@@ -376,7 +407,8 @@ func TestCancellationDuringNestingWriteRollsBack(t *testing.T) {
 		t.Fatalf("cancel during write: %v %v", ok, err)
 	}
 	expectCode(t, <-done, apperror.AppCodeCancelled)
-	f.counts(t, 1, 0)
+	f.counts(t, 1, 1)
+	f.historyStatuses(t, "cancelled")
 	var x float64
 	if err := f.db.Get(&x, "SELECT x FROM placements"); err != nil || x != 80 {
 		t.Fatal("old layout was not restored by rollback")
@@ -384,7 +416,8 @@ func TestCancellationDuringNestingWriteRollsBack(t *testing.T) {
 	if _, err := f.uc.ExecuteWithKey(t.Context(), f.input, uuid.NewString()); err != nil {
 		t.Fatalf("new execution after cancellation: %v", err)
 	}
-	f.counts(t, 1, 1)
+	f.counts(t, 1, 2)
+	f.historyStatuses(t, "cancelled", "completed")
 }
 
 type panickingNesting struct{}
@@ -399,7 +432,8 @@ func TestOptimizerPanicDoesNotLeakSlots(t *testing.T) {
 		_, err := uc.ExecuteWithKey(t.Context(), f.input, uuid.NewString())
 		expectCode(t, err, apperror.AppCodeInternal)
 	}
-	f.counts(t, 0, 0)
+	f.counts(t, 0, 4)
+	f.historyStatuses(t, "failed", "failed", "failed", "failed")
 }
 
 func TestNestingSourceBudgetsPrecedeOptimizer(t *testing.T) {
@@ -420,13 +454,18 @@ func TestNestingSourceBudgetsPrecedeOptimizer(t *testing.T) {
 			if f.gate.calls.Load() != 0 {
 				t.Fatal("oversized source reached optimizer")
 			}
+			f.historyStatuses(t, "failed")
 		})
 	}
 }
 
 func TestNestingLifecycleMigrationPreservesLegacyRecords(t *testing.T) {
 	f := newNestingFixture(t)
-	_, err := f.db.Exec(`ALTER TABLE nesting_operations DROP CONSTRAINT nesting_operations_state_check,
+	// This test simulates the earlier operation lifecycle migration. Remove
+	// the newer dependent history constraint and lease index first.
+	_, err := f.db.Exec(`ALTER TABLE nesting_runs DROP CONSTRAINT nesting_runs_lifecycle;
+        DROP INDEX nesting_operations_running_expiry;
+        ALTER TABLE nesting_operations DROP CONSTRAINT nesting_operations_state_check,
         DROP COLUMN state,DROP COLUMN lease_token,DROP COLUMN lease_expires_at,DROP COLUMN cancel_requested;
         ALTER TABLE nesting_runs DROP COLUMN parameters;
         INSERT INTO nesting_operations(project_surface_id,operation_key,request_hash,response)

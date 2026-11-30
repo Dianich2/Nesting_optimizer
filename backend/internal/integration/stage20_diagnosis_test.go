@@ -202,7 +202,8 @@ func TestStage20CancelDuringSQLLock(t *testing.T) {
 	if f.gate.calls.Load() != 0 {
 		t.Fatal("cancelled locked snapshot reached optimizer")
 	}
-	f.counts(t, 0, 0)
+	f.counts(t, 0, 1)
+	f.historyStatuses(t, "cancelled")
 }
 
 func TestStage20SchemaGuard(t *testing.T) {
@@ -286,5 +287,6 @@ func TestStage20CancelDuringSQLLockHTTP(t *testing.T) {
 		t.Fatal("cancellation not terminal")
 	}
 	requireProcessStatus(t, processRequest(api.base, token, "POST", base, key, body), 409)
-	f.counts(t, 0, 0)
+	f.counts(t, 0, 1)
+	f.historyStatuses(t, "cancelled")
 }

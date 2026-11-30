@@ -171,11 +171,27 @@ func (h *NestingHandler) History(c fiber.Ctx) error {
 	}
 	response := dto.NestingHistoryResponse{Items: make([]dto.NestingHistoryItem, 0, len(runs)), HasNext: hasNext}
 	for _, run := range runs {
+		var key *string
+		if run.OperationKey != nil {
+			value := run.OperationKey.String()
+			key = &value
+		}
+		var durationMS *int64
+		if run.Duration != nil {
+			value := run.Duration.Milliseconds()
+			durationMS = &value
+		}
 		response.Items = append(response.Items, dto.NestingHistoryItem{
-			Parameters: run.Parameters,
-			ID:         run.ID, Algorithm: string(run.Algorithm), KeepExisting: run.KeepExisting,
+			OperationKey: key,
+			Status:       run.Status,
+			StartedAt:    run.StartedAt,
+			FinishedAt:   run.FinishedAt,
+			ErrorCode:    run.ErrorCode,
+			ErrorMessage: run.ErrorMessage,
+			Parameters:   run.Parameters,
+			ID:           run.ID, Algorithm: string(run.Algorithm), KeepExisting: run.KeepExisting,
 			RequestedCount: run.RequestedCount, PlacedCount: run.PlacedCount, SurfaceArea: run.SurfaceArea,
-			PlacedArea: run.PlacedArea, Utilization: run.Utilization, DurationMS: run.Duration.Milliseconds(), CreatedAt: run.CreatedAt,
+			PlacedArea: run.PlacedArea, Utilization: run.Utilization, DurationMS: durationMS, CreatedAt: run.CreatedAt,
 		})
 	}
 	return c.JSON(response)

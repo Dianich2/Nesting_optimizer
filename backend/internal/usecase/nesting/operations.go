@@ -17,7 +17,7 @@ import (
 
 type OperationRepository interface {
 	Find(context.Context, int64, uuid.UUID) ([]byte, *OperationStatus, error)
-	Reserve(context.Context, int64, uuid.UUID, []byte, uuid.UUID, time.Time) (bool, error)
+	Reserve(context.Context, int64, uuid.UUID, []byte, uuid.UUID, time.Time, ...RunNestingInput) (bool, error)
 	Finish(context.Context, int64, uuid.UUID, uuid.UUID, OperationStatus) error
 	Cancel(context.Context, int64, uuid.UUID) (bool, error)
 	CancellationRequested(context.Context, int64, uuid.UUID, uuid.UUID) (bool, error)
@@ -54,13 +54,14 @@ func (uc *RunNestingUseCase) runCoordinated(ctx context.Context, input RunNestin
 	if expires, ok := ctx.Deadline(); ok && expires.Before(deadline) {
 		deadline = expires
 	}
-	owned, err := uc.Operations.Reserve(ctx, input.ProjectSurfaceID, key, hash[:], token, deadline)
+	owned, err := uc.Operations.Reserve(ctx, input.ProjectSurfaceID, key, hash[:], token, deadline, input)
 	if err != nil {
 		return output, apperror.Internal("reserve nesting operation", err)
 	}
 	if !owned {
 		return uc.awaitOperation(ctx, input.ProjectSurfaceID, key, hash[:])
 	}
+	input.OperationKey = key
 	requestContext := ctx
 	// Persist terminal failures using a separate bounded context after rollback.
 	// A completed operation is never overwritten if COMMIT's response was lost.
@@ -119,6 +120,9 @@ func terminalFailure(err error, ctx context.Context) *OperationFailure {
 		return &OperationFailure{Code: apperror.AppCodeCancelled, Message: "nesting was cancelled"}
 	}
 	if failure, ok := apperror.As(err); ok {
+		if failure.Code == apperror.AppCodeInternal {
+			return &OperationFailure{Code: failure.Code, Message: "nesting execution failed"}
+		}
 		return &OperationFailure{Code: failure.Code, Message: failure.Message, Details: failure.Details}
 	}
 	return &OperationFailure{Code: apperror.AppCodeInternal, Message: "nesting execution failed"}

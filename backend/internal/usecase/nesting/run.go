@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/google/uuid"
 	domaingeometry "server_nesting_optimizer/internal/domain/geometry"
 	nestingrun "server_nesting_optimizer/internal/domain/nesting_run"
 	domainplacement "server_nesting_optimizer/internal/domain/placement"
@@ -76,12 +77,7 @@ func (uc *RunNestingUseCase) ExecuteWithKey(ctx context.Context, input RunNestin
 		}
 		return uc.runOperation(ctx, input, key)
 	}
-	release, err := uc.Limiter.Acquire(ctx)
-	if err != nil {
-		return RunNestingOutput{}, err
-	}
-	defer release()
-	return uc.execute(ctx, input)
+	return uc.runOperation(ctx, input, uuid.New())
 }
 
 type calculatedLayout struct {
@@ -386,12 +382,12 @@ func (uc *RunNestingUseCase) persist(ctx context.Context, input RunNestingInput,
 		KeepExisting:     input.KeepExisting,
 
 		RequestedCount: result.Metrics.RequestedCount,
-		PlacedCount:    result.Metrics.PlacedCount,
-		SurfaceArea:    result.Metrics.SurfaceArea,
-		PlacedArea:     result.Metrics.PlacedArea,
-		Utilization:    result.Metrics.Utilization,
+		PlacedCount:    &result.Metrics.PlacedCount,
+		SurfaceArea:    &result.Metrics.SurfaceArea,
+		PlacedArea:     &result.Metrics.PlacedArea,
+		Utilization:    &result.Metrics.Utilization,
 
-		Duration: computed.duration,
+		Duration: &computed.duration,
 	}
 
 	savedPlacements := make([]domainplacement.Placement, 0, len(result.Placements))
@@ -425,14 +421,16 @@ func (uc *RunNestingUseCase) persist(ctx context.Context, input RunNestingInput,
 				savedPlacements = append(savedPlacements, savedPlacement)
 			}
 
-			_, err := repositories.NestingRuns.Create(
-				ctx,
-				nestingRun,
-			)
-			if err != nil {
-				return fmt.Errorf("create nesting run: %w", err)
-			}
+			if input.OperationKey == uuid.Nil {
+				_, err := repositories.NestingRuns.Create(
+					ctx,
+					nestingRun,
+				)
+				if err != nil {
+					return fmt.Errorf("create nesting run: %w", err)
+				}
 
+			}
 			return nil
 		},
 	)
@@ -483,5 +481,6 @@ func (uc *RunNestingUseCase) persist(ctx context.Context, input RunNestingInput,
 		)
 	}
 
+	runNestingOutput.ComputationMS = computed.duration.Milliseconds()
 	return runNestingOutput, nil
 }

@@ -105,8 +105,8 @@ type processOperations struct {
 	db *sqlx.DB
 }
 
-func (p processOperations) Reserve(ctx context.Context, surface int64, key uuid.UUID, hash []byte, token uuid.UUID, expires time.Time) (bool, error) {
-	owned, err := p.OperationRepository.Reserve(ctx, surface, key, hash, token, expires)
+func (p processOperations) Reserve(ctx context.Context, surface int64, key uuid.UUID, hash []byte, token uuid.UUID, expires time.Time, input ...uc.RunNestingInput) (bool, error) {
+	owned, err := p.OperationRepository.Reserve(ctx, surface, key, hash, token, expires, input...)
 	if err != nil || !owned {
 		return owned, err
 	}
@@ -377,6 +377,35 @@ func requireProcessGet(t *testing.T, db *sqlx.DB, destination any, query string,
 	}
 }
 
+// requireProcessHistory checks the durable operation and its history together.
+// A failed operation must never advertise metrics from an uncommitted layout.
+func requireProcessHistory(t *testing.T, db *sqlx.DB, key, expected string) {
+	t.Helper()
+	var consistent bool
+	requireProcessGet(t, db, &consistent, `SELECT count(*)=1
+ FROM nesting_runs n JOIN nesting_operations o USING(project_surface_id,operation_key)
+ WHERE n.project_surface_id=1 AND n.operation_key=$1
+ AND (n.status=$2 OR ($2='unsuccessful' AND n.status IN ('cancelled','timeout','failed')))
+ AND n.started_at IS NOT NULL
+ AND n.status=CASE
+   WHEN o.state='running' THEN 'running'
+   WHEN o.state='completed' THEN 'completed'
+   WHEN o.response->'Failure'->>'Code'='nesting_cancelled' THEN 'cancelled'
+   WHEN o.response->'Failure'->>'Code'='nesting_timeout' THEN 'timeout'
+   ELSE 'failed' END
+ AND (n.status='running' AND n.finished_at IS NULL OR n.status<>'running' AND n.finished_at>=n.started_at)
+ AND (n.status='completed' AND n.placed_count IS NOT NULL AND n.surface_area IS NOT NULL
+      AND n.placed_area IS NOT NULL AND n.utilization IS NOT NULL AND n.duration_ms IS NOT NULL
+      OR n.status<>'completed' AND n.placed_count IS NULL AND n.surface_area IS NULL
+      AND n.placed_area IS NULL AND n.utilization IS NULL AND n.duration_ms IS NULL)
+ AND (o.state='failed' AND n.error_code IS NOT NULL AND n.error_message IS NOT NULL
+      AND n.error_code=o.response->'Failure'->>'Code'
+      OR o.state IN ('running','completed') AND n.error_code IS NULL AND n.error_message IS NULL)`, key, expected)
+	if !consistent {
+		t.Fatalf("operation %s history is not consistent with expected status %s", key, expected)
+	}
+}
+
 func requireProcessStatus(t *testing.T, r processReply, status int) {
 	t.Helper()
 	if r.err != nil || r.status != status {
@@ -523,15 +552,17 @@ func TestRealProcessLifecycle(t *testing.T) {
 		var actualOperations, actualRuns int
 		requireProcessGet(t, f.db, &actualOperations, "SELECT count(*) FROM nesting_operations")
 		requireProcessGet(t, f.db, &actualRuns, "SELECT count(*) FROM nesting_runs")
-		if running.body["status"] != "running" || cancelled || actualOperations != operations+1 || actualRuns != runs || count() != before+1 {
+		if running.body["status"] != "running" || cancelled || actualOperations != operations+1 || actualRuns != runs+1 || count() != before+1 {
 			t.Fatal("obsolete requests affected ordinary operations or history")
 		}
+		requireProcessHistory(t, f.db, key, "running")
 		gate(true, false)
 		requireProcessStatus(t, <-pending, 200)
 		requireProcessGet(t, f.db, &actualRuns, "SELECT count(*) FROM nesting_runs")
 		if actualRuns != runs+1 || count() != before+1 {
 			t.Fatal("ordinary request failed to save exactly once")
 		}
+		requireProcessHistory(t, f.db, key, "completed")
 	})
 	t.Run("cross-cancel", func(t *testing.T) {
 		gate(false, false)
@@ -580,15 +611,16 @@ func TestRealProcessLifecycle(t *testing.T) {
 	t.Run("cancel-at-commit", func(t *testing.T) {
 		gate(true, true)
 		key := uuid.NewString()
-		var before int
+		var before, barriers int
 		if err = f.db.Get(&before, "SELECT count(*) FROM nesting_runs"); err != nil {
 			t.Fatal(err)
 		}
+		requireProcessGet(t, f.db, &barriers, "SELECT count(*) FROM process_commits")
 		first := launch(a, base, key, body)
 		processEventually(t, func() bool {
 			var n int
 			requireProcessGet(t, f.db, &n, "SELECT count(*) FROM process_commits")
-			return n > 0
+			return n > barriers
 		})
 		cancelled := make(chan processReply, 1)
 		go func() { cancelled <- processRequest(b.base, token, "DELETE", base+"/operations/"+key, "", "") }()
@@ -606,11 +638,13 @@ func TestRealProcessLifecycle(t *testing.T) {
 			if after != before+1 {
 				t.Fatal("partial completed")
 			}
+			requireProcessHistory(t, f.db, key, "completed")
 		} else {
 			requireProcessStatus(t, r, 409)
-			if after != before {
-				t.Fatal("partial cancelled write")
+			if after != before+1 {
+				t.Fatal("cancelled operation did not retain exactly one history row")
 			}
+			requireProcessHistory(t, f.db, key, "cancelled")
 		}
 	})
 	t.Run("stale-and-independent-surfaces", func(t *testing.T) {
@@ -894,9 +928,10 @@ func TestRealProcessLifecycle(t *testing.T) {
 		}
 		var after int
 		requireProcessGet(t, f.db, &after, "SELECT count(*) FROM nesting_runs")
-		if before != after {
-			t.Fatal("precommit crash wrote history")
+		if after != before+1 {
+			t.Fatal("precommit crash did not retain exactly one history row")
 		}
+		requireProcessHistory(t, f.db, key, "timeout")
 		gate(true, false)
 		requireProcessStatus(t, processRequest(b.base, token, "POST", base, key, body), 408)
 		requireProcessStatus(t, processRequest(b.base, token, "POST", base, uuid.NewString(), body), 200)
@@ -921,9 +956,10 @@ func TestRealProcessLifecycle(t *testing.T) {
 		requireProcessStatus(t, <-first, 408)
 		var after int
 		requireProcessGet(t, f.db, &after, "SELECT count(*) FROM nesting_runs")
-		if before != after {
-			t.Fatal("timeout committed partial result")
+		if after != before+1 {
+			t.Fatal("timeout did not retain exactly one history row")
 		}
+		requireProcessHistory(t, f.db, key, "timeout")
 	})
 
 	t.Run("SQL-network-loss-at-commit", func(t *testing.T) {
@@ -944,7 +980,12 @@ func TestRealProcessLifecycle(t *testing.T) {
 		requireProcessStatus(t, status(faulted, key), 500)
 		var after int
 		requireProcessGet(t, f.db, &after, "SELECT count(*) FROM nesting_runs")
-		if after != before {
+		if after != before+1 {
+			t.Fatal("SQL network failure did not retain exactly one history row")
+		}
+		var completed int
+		requireProcessGet(t, f.db, &completed, "SELECT count(*) FROM nesting_runs WHERE project_surface_id=1 AND operation_key=$1 AND status='completed'", key)
+		if completed != 0 {
 			t.Fatal("SQL network failure committed partial history")
 		}
 		requireProcessStatus(t, status(b, key), 200)
@@ -954,6 +995,7 @@ func TestRealProcessLifecycle(t *testing.T) {
 		if status(b, key).body["status"] != "failed" {
 			t.Fatal("failed network worker stuck")
 		}
+		requireProcessHistory(t, f.db, key, "unsuccessful")
 	})
 
 	t.Run("graceful-active-and-queued", func(t *testing.T) {
@@ -995,11 +1037,12 @@ func TestRealProcessLifecycle(t *testing.T) {
 			if terminal.body["status"] != "failed" {
 				t.Fatal("shutdown left stuck or false-completed operation")
 			}
+			requireProcessHistory(t, f.db, key, "unsuccessful")
 		}
 		var after int
 		requireProcessGet(t, f.db, &after, "SELECT count(*) FROM nesting_runs")
-		if after != runs {
-			t.Fatal("shutdown committed partial history")
+		if after != runs+len(keys) {
+			t.Fatal("shutdown did not retain exactly one history row per operation")
 		}
 		gate(true, false)
 		a = startProcess(suite, parsed.String(), false)

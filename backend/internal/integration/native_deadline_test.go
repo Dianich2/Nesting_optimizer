@@ -39,7 +39,8 @@ func TestNativeDeadlinePreservesSavedLayout(t *testing.T) {
 	if native.calls.Load() != 1 {
 		t.Fatal("deadline did not exercise real native optimizer")
 	}
-	f.counts(t, 1, 0)
+	f.counts(t, 1, 1)
+	f.historyStatuses(t, "timeout")
 	var id int
 	if err = f.db.Get(&id, "SELECT id FROM placements"); err != nil || id != 99 {
 		t.Fatal("native timeout changed old layout")

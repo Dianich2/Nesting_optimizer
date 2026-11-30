@@ -136,7 +136,8 @@ func TestCandidateBudgetHTTPPreservesLayout(t *testing.T) {
 					if e != nil || response.StatusCode != 400 || data.Error.Code != "validation_error" {
 						t.Fatalf("budget HTTP status=%d code=%s err=%v", response.StatusCode, data.Error.Code, e)
 					}
-					f.counts(t, 1, 0)
+					f.counts(t, 1, 1)
+					f.historyStatuses(t, "failed")
 				}
 				if calls.Load() != 1 {
 					t.Fatalf("idempotent budget failure recomputed: %d", calls.Load())
@@ -155,7 +156,8 @@ func TestCandidateBudgetHTTPPreservesLayout(t *testing.T) {
 				if _, err = run.ExecuteWithKey(ctx, input, uuid.NewString()); err == nil {
 					t.Fatal("cancelled SQL operation succeeded")
 				}
-				f.counts(t, 1, 0)
+				f.counts(t, 1, 1)
+				f.historyStatuses(t, "failed")
 			})
 		}
 	}

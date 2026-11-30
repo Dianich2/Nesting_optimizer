@@ -115,7 +115,7 @@ func TestStage17RealComplexityHTTP(t *testing.T) {
 	if _, err = f.db.Exec("DELETE FROM placements WHERE project_pattern_id=2"); err != nil {
 		t.Fatal(err)
 	}
-	for _, keep := range []bool{false, true} {
+	for attempt, keep := range []bool{false, true} {
 		result := opt.Result{Placements: []opt.Placement{{PatternID: 2, X: 5, Y: 5}}, Metrics: opt.Metrics{RequestedCount: 1, PlacedCount: 1, SurfaceArea: 10000, PlacedArea: 4, Utilization: .0004}}
 		patterns := []dto.RunNestingPatternRequest{{ProjectPatternID: 2, Quantity: 1}}
 		if !keep {
@@ -136,7 +136,7 @@ func TestStage17RealComplexityHTTP(t *testing.T) {
 		key := uuid.NewString()
 		for i := 0; i < 2; i++ {
 			observed = append(observed, request(target, "POST", "/projects/1/surfaces/1/nesting", body, key))
-			f.counts(t, 1, 0)
+			f.counts(t, 1, attempt*2+1)
 		}
 		input := f.input
 		input.KeepExisting = keep
@@ -154,7 +154,9 @@ func TestStage17RealComplexityHTTP(t *testing.T) {
 		if solver.calls.Load() != 2 {
 			t.Fatal("budget failure replay recomputed")
 		}
+		f.counts(t, 1, (attempt+1)*2)
 	}
+	f.historyStatuses(t, "failed", "failed", "failed", "failed")
 	t.Logf("REAL_COMPLEXITY_HTTP statuses=%v", observed)
 	for _, status := range observed {
 		if status != 400 {
