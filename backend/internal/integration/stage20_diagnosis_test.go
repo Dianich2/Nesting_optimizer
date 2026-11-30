@@ -210,10 +210,9 @@ func TestStage20SchemaGuard(t *testing.T) {
 	if e := postgres.ValidateSchema(t.Context(), f.db); e != nil {
 		t.Fatal(e)
 	}
-	// Simulate the later removal of these historical tables only in this
-	// disposable test schema. The migrations themselves are unchanged.
-	if _, e := f.db.Exec("DROP TABLE nesting_preview_operations, nesting_previews"); e != nil {
-		t.Fatal(e)
+	var absent bool
+	if e := f.db.Get(&absent, "SELECT to_regclass(current_schema()||'.nesting_previews') IS NULL AND to_regclass(current_schema()||'.nesting_preview_operations') IS NULL"); e != nil || !absent {
+		t.Fatalf("retired tables remain after migrations: %v", e)
 	}
 	if e := postgres.ValidateSchema(t.Context(), f.db); e != nil {
 		t.Fatalf("obsolete tables are still required: %v", e)
