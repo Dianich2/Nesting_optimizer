@@ -74,7 +74,7 @@ test('strict diagonal contact API, SQL preservation, versions, owner isolation a
     await placement.focus(); await page.keyboard.press('Space')
     const remove = page.getByRole('button', { name: `Удалить размещение №${contact.id}`, exact: true })
     await expect(remove).toBeVisible()
-    await remove.focus(); await page.keyboard.press('Enter')
+    await expect(remove).toBeEnabled(); await remove.press('Enter')
     const dialog = page.getByRole('dialog')
     const cancel = dialog.getByRole('button', { name: 'Отмена', exact: true })
     await expect(cancel).toBeFocused()

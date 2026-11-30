@@ -408,6 +408,7 @@ function Workspace({
         })
     }
     function finishSavedOutcome(outcome: SaveOutcome, clear: () => void) {
+ setHistoryRevision(value => value + 1)
         if (outcome.status === 'rejected') {
             clear()
             setRefreshRequired(false)
@@ -450,6 +451,7 @@ function Workspace({
             }
             sessionStorage.setItem(storageKey, JSON.stringify(current))
             setOperation(current)
+            setHistoryRevision(value => value + 1)
             setActivity({
                 kind: 'calculating_saved',
                 key: current.key,
@@ -1128,6 +1130,7 @@ function Workspace({
                         )}
                         {panel === 'history' && (
                             <NestingHistory
+ active={inspectorOpen}
                                 request={authorizedRequest}
                                 base={base}
                                 labels={algorithms}

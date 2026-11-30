@@ -615,3 +615,9 @@ body:has(.nesting-page) {
         row-gap: 4px;
     }
 }
+
+.nesting-run-status { font-weight: 600; }
+.nesting-run-running { color: var(--color-accent); }
+.nesting-run-reason { max-width: 260px; min-width: 110px; white-space: normal; overflow-wrap: anywhere; }
+.nesting-run-reason summary { cursor: pointer; }
+.nesting-run-reason p { margin-block: 6px; }

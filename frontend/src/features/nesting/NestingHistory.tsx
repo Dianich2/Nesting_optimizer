@@ -1,22 +1,17 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { getApiErrorMessage } from '../../shared/api/errorMessages'
 import type { Request } from './api'
 
-interface Run {
-    id: number
-    algorithm: string
-    keep_existing: boolean
-    requested_count: number
-    placed_count: number
-    utilization: number
-    duration_ms: number
-    created_at: string
-}
-
-interface HistoryPage {
-    items: Run[]
-    has_next: boolean
-}
+import {
+    historyQueue,
+    pollHistory,
+    historyNumber,
+    historyDate,
+    historyElapsed,
+    historyFailure,
+    historyStatuses,
+} from './history'
+import type { HistoryPage } from './history'
 
 const PAGE_SIZE = 10
 
@@ -25,34 +20,44 @@ export function NestingHistory({
     base,
     revision,
     labels,
+    active = true,
 }: {
     request: Request
     base: string
     revision: number
+    active?: boolean
     labels: Record<string, string>
 }) {
     const [page, setPage] = useState(1)
     const [retry, setRetry] = useState(0)
-    const query = `${revision}:${page}:${retry}`
-    const [state, setState] = useState<{ query: string; data?: HistoryPage; error?: string }>()
-    useEffect(() => {
-        let active = true
-        request<HistoryPage>(`${base}/nesting/history?page=${page}&page_size=${PAGE_SIZE}`)
-            .then((data) => {
-                if (active) setState({ query, data })
-            })
-            .catch((error: unknown) => {
-                if (active) setState({ query, error: getApiErrorMessage(error) })
-            })
-        return () => {
-            active = false
-        }
-    }, [base, page, query, request])
-    const current = state?.query === query ? state : undefined
+    const scope = `${base}:${page}`
+    const queue = useRef(historyQueue())
+    const [state, setState] = useState<{ scope: string; data?: HistoryPage; error?: string }>()
+    useEffect(
+        () =>
+            active
+                ? pollHistory(
+                      (signal) =>
+                          request<HistoryPage>(
+                              `${base}/nesting/history?page=${page}&page_size=${PAGE_SIZE}`,
+                              { signal },
+                          ),
+                      (data) => setState({ scope, data }),
+                      (error) =>
+                          setState((previous) => ({
+                              scope,
+                              data: previous?.scope === scope ? previous.data : undefined,
+                              error: getApiErrorMessage(error),
+                          })),
+                      queue.current,
+                  )
+                : undefined,
+        [base, page, scope, revision, retry, request, active],
+    )
+    const current = state?.scope === scope ? state : undefined
     return (
         <section aria-label="История запусков" className="nesting-history">
-            <h2>История сохранённых раскладок</h2>
-            <p>Здесь показываются успешно сохранённые раскладки.</p>
+            <h2>История запусков раскроя</h2>
             {!current && <p role="status">Загружаем историю…</p>}
             {current?.error && (
                 <p role="alert">
@@ -77,9 +82,11 @@ export function NestingHistory({
                                             <th scope="col">Запуск</th>
                                             <th scope="col">Дата</th>
                                             <th scope="col">Алгоритм</th>
+                                            <th scope="col">Статус</th>
                                             <th scope="col">Размещено / запрошено</th>
                                             <th scope="col">Использование</th>
-                                            <th scope="col">Время</th>
+                                            <th scope="col">Время вычисления</th>
+                                            <th scope="col">Полная длительность</th>
                                             <th scope="col">Режим</th>
                                         </tr>
                                     </thead>
@@ -87,29 +94,30 @@ export function NestingHistory({
                                         {current.data.items.map((run) => (
                                             <tr key={run.id}>
                                                 <td>№{run.id}</td>
-                                                <td>
-                                                    {new Date(run.created_at).toLocaleString(
-                                                        'ru-RU',
-                                                    )}
-                                                </td>
+                                                <td>{historyDate(run.created_at)}</td>
                                                 <td>{labels[run.algorithm] ?? run.algorithm}</td>
                                                 <td>
-                                                    {run.placed_count} / {run.requested_count}
-                                                </td>
-                                                <td>
-                                                    {(run.utilization * 100).toLocaleString(
-                                                        'ru-RU',
-                                                        { maximumFractionDigits: 2 },
+                                                    <span
+                                                        className={`nesting-run-status nesting-run-${run.status}`}
+                                                    >
+                                                        {historyStatuses[run.status] ?? '—'}
+                                                    </span>
+                                                    {historyFailure(run) && (
+                                                        <details className="nesting-run-reason">
+                                                            <summary>Причина</summary>
+                                                            <p>{historyFailure(run)}</p>
+                                                        </details>
                                                     )}
-                                                    %
                                                 </td>
                                                 <td>
-                                                    {(run.duration_ms / 1000).toLocaleString(
-                                                        'ru-RU',
-                                                        { maximumFractionDigits: 3 },
-                                                    )}{' '}
-                                                    с
+                                                    {historyNumber(run.placed_count)} /{' '}
+                                                    {historyNumber(run.requested_count)}
                                                 </td>
+                                                <td>{historyNumber(run.utilization, 100, '%')}</td>
+                                                <td>
+                                                    {historyNumber(run.duration_ms, 0.001, ' с')}
+                                                </td>
+                                                <td>{historyElapsed(run)}</td>
                                                 <td>
                                                     {run.keep_existing ? 'Сохранение' : 'Замена'}
                                                 </td>

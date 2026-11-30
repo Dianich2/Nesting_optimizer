@@ -326,6 +326,14 @@ test('saved project copies, manual edits, automatic run recovery and exports', a
     await expect(canvas).toBeVisible()
 
     async function world(x, y) {
+        // Draft controls and panel changes resize SVG. Wait until its viewBox
+        // follows ResizeObserver before translating world coordinates to pixels.
+        await expect.poll(async () => {
+            const box = await canvas.boundingBox()
+            const [, , width, height] = (await canvas.getAttribute('viewBox')).split(' ').map(Number)
+            return Math.abs(width / height - box.width / box.height)
+        }).toBeLessThan(0.002)
+        await canvas.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
         return canvas.evaluate(
             (svg, { x, y }) => {
                 const point = new DOMPoint(x, y).matrixTransform(svg.getScreenCTM())
@@ -634,7 +642,9 @@ test('saved project copies, manual edits, automatic run recovery and exports', a
     await expect(placement).toHaveCount(3)
     await expect.poll(pendingSaveCount).toBe(0)
     await page.getByRole('button', { name: 'История', exact: true }).click()
-    await expect(page.getByRole('table').getByRole('row')).toHaveCount(2)
+    await expect(page.getByRole('table').getByRole('row')).toHaveCount(3)
+    await expect(page.getByRole('table').getByText('Успешно', {exact:true})).toHaveCount(1)
+    await expect(page.getByRole('table').getByText('Отменено', {exact:true})).toHaveCount(1)
 
     await page.getByRole('button', { name: 'Автоматический раскрой', exact: true }).click()
     await page.getByRole('spinbutton', { name: 'Угловое лекало' }).fill('0')
@@ -701,7 +711,9 @@ test('saved project copies, manual edits, automatic run recovery and exports', a
     })
     await expect(placement).toHaveCount(4)
     await page.getByRole('button', { name: 'История', exact: true }).click()
-    await expect(page.getByRole('table').getByRole('row')).toHaveCount(3)
+    await expect(page.getByRole('table').getByRole('row')).toHaveCount(4)
+    await expect(page.getByRole('table').getByText('Успешно', {exact:true})).toHaveCount(2)
+    await expect(page.getByRole('table').getByText('Отменено', {exact:true})).toHaveCount(1)
     expect(
         await page
             .getByRole('table')

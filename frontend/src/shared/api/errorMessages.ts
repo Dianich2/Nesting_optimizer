@@ -1,4 +1,4 @@
-import { ApiError } from './http'
+import { ApiError } from './http.ts'
 
 const FIELD_NAMES: Record<string, string> = {
     name: 'Название',
