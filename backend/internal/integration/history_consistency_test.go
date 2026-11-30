@@ -22,7 +22,7 @@ func assertHistoryAgreement(t *testing.T, f nestingFixture) {
 	var mismatches int
 	requireProcessGet(t, f.db, &mismatches, `SELECT count(*) FROM nesting_runs r JOIN nesting_operations o USING(project_surface_id,operation_key)
  WHERE (r.status='running')<>(o.state='running') OR (r.status='completed')<>(o.state='completed')
- OR (o.state='failed' AND r.status<>CASE o.response->'Failure'->>'Code' WHEN 'nesting_timeout' THEN 'timeout' WHEN 'nesting_cancelled' THEN 'cancelled' ELSE 'failed' END)
+ OR (o.state='failed' AND o.result_purged_at IS NULL AND r.status<>CASE o.response->'Failure'->>'Code' WHEN 'nesting_timeout' THEN 'timeout' WHEN 'nesting_cancelled' THEN 'cancelled' ELSE 'failed' END)
  OR (r.status<>'completed' AND (r.placed_count IS NOT NULL OR r.duration_ms IS NOT NULL OR r.utilization IS NOT NULL))`)
 	if mismatches != 0 {
 		t.Fatalf("history/operation mismatches=%d", mismatches)

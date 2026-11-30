@@ -44,6 +44,8 @@ export function getApiErrorMessage(
         return 'Не удалось связаться с сервером. Проверьте подключение.'
     }
 
+    if (error.code === 'nesting_result_expired')
+        return 'Срок хранения технического результата этой операции истёк. Загрузите текущую сохранённую раскладку или откройте историю запусков.'
     if (error.code === 'nesting_stale')
         return 'Данные поверхности, лекал или раскладки изменились. Пересчитайте результат.'
     if (error.code === 'nesting_overloaded')

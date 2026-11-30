@@ -1554,7 +1554,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Calculate and save automatic nesting. Writes are atomic and reject stale source snapshots. The JSON body must contain only documented fields.",
+                "description": "Calculate and save automatic nesting. Writes are atomic and reject stale source snapshots. A reused UUID checks fingerprint first (409 on mismatch), then returns the durable response or 410 nesting_result_expired after compaction, without recomputing. The JSON body must contain only documented fields.",
                 "consumes": [
                     "application/json"
                 ],
@@ -1626,6 +1626,12 @@ const docTemplate = `{
                     },
                     "409": {
                         "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.ErrorResponse"
+                        }
+                    },
+                    "410": {
+                        "description": "nesting_result_expired: original technical payload removed; UUID remains protected",
                         "schema": {
                             "$ref": "#/definitions/httperror.ErrorResponse"
                         }
@@ -1708,6 +1714,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
+                "description": "Owner-scoped status. Compacted operations return 410 nesting_result_expired; unknown UUID retains unknown status.",
                 "produces": [
                     "application/json"
                 ],
@@ -1759,6 +1766,12 @@ const docTemplate = `{
                     },
                     "404": {
                         "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.ErrorResponse"
+                        }
+                    },
+                    "410": {
+                        "description": "nesting_result_expired",
                         "schema": {
                             "$ref": "#/definitions/httperror.ErrorResponse"
                         }

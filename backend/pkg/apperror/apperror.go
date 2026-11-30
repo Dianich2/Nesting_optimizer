@@ -7,18 +7,19 @@ type Code string
 type FieldCode string
 
 const (
-	AppCodeValidation   Code = "validation_error"
-	AppCodeNotFound     Code = "not_found_error"
-	AppCodeConflict     Code = "conflict_error"
-	AppCodeUnauthorized Code = "unauthorized_error"
-	AppCodeForbidden    Code = "forbidden_error"
-	AppCodeInternal     Code = "internal_error"
-	AppCodeStale        Code = "nesting_stale"
-	AppCodeCancelled    Code = "nesting_cancelled"
-	AppCodeTimeout      Code = "nesting_timeout"
-	AppCodeOverloaded   Code = "nesting_overloaded"
-	AppCodePending      Code = "nesting_pending"
-	AppCodeInterrupted  Code = "nesting_interrupted"
+	AppCodeResultExpired Code = "nesting_result_expired"
+	AppCodeValidation    Code = "validation_error"
+	AppCodeNotFound      Code = "not_found_error"
+	AppCodeConflict      Code = "conflict_error"
+	AppCodeUnauthorized  Code = "unauthorized_error"
+	AppCodeForbidden     Code = "forbidden_error"
+	AppCodeInternal      Code = "internal_error"
+	AppCodeStale         Code = "nesting_stale"
+	AppCodeCancelled     Code = "nesting_cancelled"
+	AppCodeTimeout       Code = "nesting_timeout"
+	AppCodeOverloaded    Code = "nesting_overloaded"
+	AppCodePending       Code = "nesting_pending"
+	AppCodeInterrupted   Code = "nesting_interrupted"
 )
 
 const (

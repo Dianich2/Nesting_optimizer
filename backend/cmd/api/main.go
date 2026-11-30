@@ -31,13 +31,20 @@ func main() {
 		syscall.SIGTERM,
 	)
 
-	go func() {
-		if err := application.Run(); err != nil {
-			log.Fatal(err)
+	done := make(chan error, 1)
+	go func() { done <- application.Run() }()
+	var runErr error
+	select {
+	case <-stop:
+	case err := <-done:
+		runErr = err
+		if err != nil {
+			log.Printf("http server stopped: %v", err)
 		}
-	}()
-
-	<-stop
-
+	}
+	signal.Stop(stop)
 	application.Stop()
+	if runErr != nil {
+		os.Exit(1)
+	}
 }

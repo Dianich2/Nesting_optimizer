@@ -4,13 +4,17 @@ import (
 	"os"
 	"os/exec"
 	"testing"
+	"time"
 )
 
 func TestStage17ConfigChild(t *testing.T) {
 	if os.Getenv("NESTING_CONFIG_AUDIT_CHILD") != "1" {
 		t.Skip("isolated environment child")
 	}
-	_, err := Load()
+	cfg, err := Load()
+	if os.Getenv("NESTING_CHECK_MAINTENANCE_DEFAULTS") == "1" && (err != nil || !cfg.Nesting.CleanupEnabled || cfg.Nesting.ExpiryInterval != 15*time.Second || cfg.Nesting.CleanupInterval != time.Hour || cfg.Nesting.ResultRetention != 720*time.Hour || cfg.Nesting.CleanupBatchSize != 100 || cfg.Nesting.CleanupQueryTimeout != 5*time.Second) {
+		t.Fatal("incorrect maintenance defaults")
+	}
 	wantError := os.Getenv("NESTING_CONFIG_WANT_ERROR") == "1"
 	if (err != nil) != wantError {
 		t.Fatalf("configuration acceptance mismatch: rejected=%v wantRejected=%v", err != nil, wantError)
@@ -40,6 +44,14 @@ func TestStage17ConfigMatrix(t *testing.T) {
 		overrides map[string]string
 		bad       bool
 	}{
+		{"cleanup-disabled", map[string]string{"NESTING_CLEANUP_ENABLED": "false"}, false},
+		{"cleanup-bool", map[string]string{"NESTING_CLEANUP_ENABLED": "invalid"}, true},
+		{"cleanup-zero", map[string]string{"NESTING_CLEANUP_INTERVAL": "0s"}, true},
+		{"expiry-negative", map[string]string{"NESTING_EXPIRY_INTERVAL": "-1s"}, true},
+		{"retention-zero", map[string]string{"NESTING_RESULT_RETENTION": "0s"}, true},
+		{"cleanup-invalid-duration", map[string]string{"NESTING_CLEANUP_QUERY_TIMEOUT": "garbage"}, true},
+		{"batch-zero", map[string]string{"NESTING_CLEANUP_BATCH_SIZE": "0"}, true},
+		{"batch-too-large", map[string]string{"NESTING_CLEANUP_BATCH_SIZE": "10001"}, true},
 		{"production-valid", nil, false}, {"local", map[string]string{"APP_ENV": "local"}, false},
 		{"equal", map[string]string{"JWT_REFRESH_SECRET": valid["JWT_ACCESS_SECRET"]}, true},
 		{"blank", map[string]string{"JWT_ACCESS_SECRET": " "}, true}, {"short", map[string]string{"JWT_REFRESH_SECRET": "short"}, true},
@@ -77,5 +89,18 @@ func TestStage17ConfigMatrix(t *testing.T) {
 				t.Fatalf("isolated configuration gate mismatch: %s", out)
 			}
 		})
+	}
+}
+
+func TestMaintenanceDefaults(t *testing.T) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(executable, "-test.run=^TestStage17ConfigChild$", "-test.count=1")
+	cmd.Dir = t.TempDir()
+	cmd.Env = []string{"NESTING_CONFIG_AUDIT_CHILD=1", "NESTING_CHECK_MAINTENANCE_DEFAULTS=1"}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("defaults: %s", out)
 	}
 }

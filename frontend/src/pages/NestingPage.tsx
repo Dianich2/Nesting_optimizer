@@ -193,7 +193,7 @@ function Workspace({
     const [responseSeconds, setResponseSeconds] = useState<number | null>(null)
     const checkedInitialStatus = useRef(false)
     const checkInitialStatus = useEffectEvent(() => {
-        if (operation?.statusOnly && !checkedInitialStatus.current) {
+        if ((operation?.statusOnly || operation?.resultExpired) && !checkedInitialStatus.current) {
             checkedInitialStatus.current = true
             void checkOperation(operation)
         }
@@ -407,8 +407,31 @@ function Workspace({
             }
         })
     }
-    function finishSavedOutcome(outcome: SaveOutcome, clear: () => void) {
+    function finishSavedOutcome(outcome: SaveOutcome, clear: () => void, current?: PendingNesting) {
  setHistoryRevision(value => value + 1)
+        if (outcome.status === 'expired') {
+            setResult(null)
+            setResponseSeconds(null)
+            setSelected(null)
+            setHistory({ undo: [], redo: [] })
+            setReplacement(null)
+            if (outcome.synchronized) {
+                clear()
+                setRefreshRequired(false)
+                setSyncError(null)
+                setError('Срок хранения технического результата этой операции истёк. Загружена текущая сохранённая раскладка; она может отличаться от результата прежнего запуска. Показатели запуска доступны в истории.')
+            } else {
+                if (current) {
+                    const retained = { ...current, resultExpired: true as const }
+                    sessionStorage.setItem(storageKey, JSON.stringify(retained))
+                    setOperation(retained)
+                }
+                setRefreshRequired(true)
+                setSyncError('Срок хранения технического результата истёк. Не удалось загрузить текущую раскладку. Повторите проверку статуса для безопасной синхронизации.')
+                if (outcome.error) setError(getApiErrorMessage(outcome.error))
+            }
+            return
+        }
         if (outcome.status === 'rejected') {
             clear()
             setRefreshRequired(false)
@@ -436,6 +459,7 @@ function Workspace({
         if (outcome.error) setError(getApiErrorMessage(outcome.error))
     }
     async function run(request: NestingRequest, rethrow = false, retry?: PendingSave) {
+        if (retry?.resultExpired) { await checkOperation(retry); return }
         await mutate(async () => {
             if ((refreshRequired || operation) && !retry) return
             if (retry && !isPendingSaveScope(retry, userId, projectId, surfaceId)) return
@@ -483,7 +507,7 @@ function Workspace({
                 current.key,
                 !!retry,
             )
-            finishSavedOutcome(status, clearOperation)
+            finishSavedOutcome(status, clearOperation, current)
         }, rethrow)
     }
     async function checkOperation(current: PendingNesting, dismissUnknown = false) {
@@ -538,7 +562,7 @@ function Workspace({
                     return
                 }
                 setStatusOnlyUnknown(false)
-                finishSavedOutcome(outcome, clearOperation)
+                finishSavedOutcome(outcome, clearOperation, current)
             },
             false,
             { kind: 'recovering' },
@@ -768,7 +792,9 @@ function Workspace({
             {operation && !execution && (
                 <div role="status">
                     <p>
-                        {operation.confirmed
+                        {operation.resultExpired
+                            ? 'Технический результат недоступен. Требуется загрузить текущую раскладку.'
+                            : operation.confirmed
                             ? 'Раскрой сохранён. Ожидается синхронизация размещений.'
                             : operation.statusOnly
                               ? 'Ожидается подтверждение прежнего сохранения раскроя.'
@@ -777,7 +803,7 @@ function Workspace({
                     <button disabled={busy} onClick={() => void checkOperation(operation)}>
                         Проверить статус
                     </button>
-                    {!operation.confirmed && !operation.statusOnly && (
+                    {!operation.resultExpired && !operation.confirmed && !operation.statusOnly && (
                         <button
                             disabled={busy}
                             onClick={() =>
@@ -795,7 +821,7 @@ function Workspace({
                             Запросить отмену сохранения
                         </button>
                     )}
-                    {!operation.statusOnly && (
+                    {!operation.statusOnly && !operation.resultExpired && (
                         <button
                             disabled={busy}
                             onClick={() => void run(operation.request, false, operation)}

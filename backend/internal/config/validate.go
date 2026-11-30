@@ -9,6 +9,12 @@ import (
 // Validate is a readiness gate, not a claim of deployment-wide security. Errors
 // name fields only and never echo credentials or a connection string.
 func (c Config) Validate() error {
+	if c.Nesting.ExpiryInterval <= 0 || c.Nesting.CleanupInterval <= 0 || c.Nesting.ResultRetention <= 0 || c.Nesting.CleanupQueryTimeout <= 0 {
+		return fmt.Errorf("NESTING_EXPIRY_INTERVAL, NESTING_CLEANUP_INTERVAL, NESTING_RESULT_RETENTION and NESTING_CLEANUP_QUERY_TIMEOUT must be positive durations")
+	}
+	if c.Nesting.CleanupBatchSize < 1 || c.Nesting.CleanupBatchSize > 10000 {
+		return fmt.Errorf("NESTING_CLEANUP_BATCH_SIZE must be 1..10000")
+	}
 	if c.Nesting.Workers < 1 || c.Nesting.Workers > 32 || c.Nesting.Queue < 0 || c.Nesting.Queue > 128 {
 		return fmt.Errorf("NESTING_WORKERS must be 1..32 and NESTING_QUEUE must be 0..128")
 	}

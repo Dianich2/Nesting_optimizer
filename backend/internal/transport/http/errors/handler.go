@@ -39,6 +39,8 @@ func Handle(
 	status := fiber.StatusInternalServerError
 
 	switch appError.Code {
+	case apperror.AppCodeResultExpired:
+		status = fiber.StatusGone
 	case apperror.AppCodeValidation:
 		status = fiber.StatusBadRequest
 	case apperror.AppCodeUnauthorized:

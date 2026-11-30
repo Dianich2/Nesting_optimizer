@@ -24,6 +24,7 @@ export function classifySaveFailure(error: unknown, retry: boolean) {
 }
 
 export type SaveOutcome =
+    | { status: 'expired'; synchronized: boolean; error?: unknown }
     | { status: 'confirmed' }
     | { status: 'synchronized' }
     | { status: 'rejected'; error: ApiError }
@@ -40,4 +41,8 @@ export function isPendingSaveScope(
         current.projectId === project &&
         current.surfaceId === surface
     )
+}
+
+export function isExpiredResult(error: unknown) {
+    return error instanceof ApiError && error.status === 410 && error.code === 'nesting_result_expired'
 }

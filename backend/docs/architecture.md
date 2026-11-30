@@ -900,6 +900,28 @@ Swagger используется для документирования HTTP AP
 
 ## Lifecycle history
 
-The application registers `nesting_operations` and a `running` row in `nesting_runs` in one SQL statement, before compute admission. Commit validates the snapshot and result geometry and finalizes placements, history and the technical receipt atomically. Terminal failure reconciliation updates both tables after rollback. The operation row/token arbitrates completion and cancellation. Expired leases become timeout during status/history access; this logic is available for a future worker. No cleanup worker or retention policy runs today.
+The application registers `nesting_operations` and a `running` row in `nesting_runs` in one SQL statement, before compute admission. Commit validates the snapshot and result geometry and finalizes placements, history and the technical receipt atomically. Terminal failure reconciliation updates both tables after rollback. The operation row/token arbitrates completion and cancellation. Expired leases become timeout during scoped status/history access and independently through the embedded maintenance worker. Both paths share the SQL finalization mechanism.
 
 History statuses are running/completed/cancelled/timeout/failed, while technical states remain running/completed/failed. Historical success metrics remain intact and unknown lifecycle metadata is NULL. Failed runs have NULL result metrics. Computation duration and total lifecycle duration are distinct. History has no foreign key to the operation row. The history endpoint uses owner/surface scoping and deterministic created_at DESC, id DESC pagination.
+
+
+## Background maintenance
+
+`internal/maintenance` runs independent expiry and compaction loops per application,
+with immediate asynchronous startup, at most ten batches per tick, separate query
+contexts and no overlap within each loop. SQL uses deterministic SKIP LOCKED row
+selection; no leader is necessary. Driver error text is excluded from logs.
+`App.Stop` cancels and joins the worker before closing PostgreSQL, alongside the
+existing HTTP drain. Listen failure also joins the worker and closes dependencies.
+
+Migration `20261130140000_nesting_maintenance.sql` adds technical finished_at and
+result_purged_at, constrained marker semantics and global partial indexes. Exact,
+consistent history identities may backfill timestamps; unknown legacy dates and
+NULL leases remain unknown. Compaction retains permanent key/hash/state/time
+identity, history and placements, removing only the full response after 720h.
+Same-hash replay and status return 410 nesting_result_expired, different hash stays
+409, ownership remains scoped. Frontend synchronizes current placements and clears
+pending only after successful GET; current geometry is never passed off as the old
+result. Down refuses irreversibly compacted data atomically. Row counts remain
+unbounded, and payload reduction does not guarantee immediate file shrinkage.
+See [maintenance configuration and invariants](../../docs/maintenance_worker.md).

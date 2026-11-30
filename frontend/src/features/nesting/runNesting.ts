@@ -1,4 +1,4 @@
-import { classifySaveFailure } from './saveRecovery.ts'
+import { classifySaveFailure, isExpiredResult } from './saveRecovery.ts'
 import type { SaveOutcome } from './saveRecovery'
 import { ApiError } from '../../shared/api/http.ts'
 import type {
@@ -29,6 +29,7 @@ export async function runNesting(
             body: JSON.stringify(input),
         })
     } catch (error) {
+        if (isExpiredResult(error)) return synchronizeExpiredNesting(request, base, onSynchronized)
         if (
             classifySaveFailure(error, retry) === 'definitive_rejection' &&
             error instanceof ApiError
@@ -62,6 +63,7 @@ export async function reconcileSavedNesting(
             signal: AbortSignal.timeout(10_000),
         })
     } catch (error) {
+        if (isExpiredResult(error)) return synchronizeExpiredNesting(request, base, onSynchronized)
         return { status: 'unknown', error }
     }
     if (status.status === 'completed' && status.result)
@@ -99,7 +101,18 @@ async function synchronizeSavedNesting(
     return { status: 'synchronized' }
 }
 
+async function synchronizeExpiredNesting(request: Request, base: string, onSynchronized: (placements: Placement[]) => void): Promise<SaveOutcome> {
+    try {
+        const saved = await request<{ items: Placement[] }>(`${base}/placements`, { signal: AbortSignal.timeout(10_000) })
+        onSynchronized(saved.items)
+        return { status: 'expired', synchronized: true }
+    } catch (error) {
+        return { status: 'expired', synchronized: false, error }
+    }
+}
+
 interface PendingOperationIdentity {
+    resultExpired?: true
     confirmed?: true
     key: string
     userId: number
@@ -139,6 +152,7 @@ export function readPendingNesting(
             algorithm?: unknown
         }
         if (
+            (value.resultExpired !== undefined && value.resultExpired !== true) ||
             (value.confirmed !== undefined && value.confirmed !== true) ||
             // Old calculate-only records used a separate operation table.
             value.kind !== undefined ||
@@ -149,7 +163,7 @@ export function readPendingNesting(
         )
             return null
         const identity = { key: value.key, userId, projectId, surfaceId }
-        const confirmation = value.confirmed ? { confirmed: true as const } : {}
+        const confirmation = { ...(value.confirmed ? { confirmed: true as const } : {}), ...(value.resultExpired ? { resultExpired: true as const } : {}) }
         const input = value.request
         // The retired exact-save payload can identify an ordinary save that
         // already reached the server. Keep only identity for GET recovery.

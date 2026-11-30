@@ -6,19 +6,23 @@ import (
 	"log/slog"
 	"server_nesting_optimizer/internal/app/container"
 	"server_nesting_optimizer/internal/config"
+	"server_nesting_optimizer/internal/maintenance"
 	"server_nesting_optimizer/internal/repository/postgres"
 	httptransport "server_nesting_optimizer/internal/transport/http"
 	"server_nesting_optimizer/pkg/logger"
+	"sync"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/jmoiron/sqlx"
 )
 
 type App struct {
-	cfg    config.Config
-	log    *slog.Logger
-	server *fiber.App
-	db     *sqlx.DB
+	cfg      config.Config
+	log      *slog.Logger
+	server   *fiber.App
+	db       *sqlx.DB
+	worker   *maintenance.Worker
+	stopOnce sync.Once
 }
 
 func New() (*App, error) {
@@ -52,9 +56,12 @@ func New() (*App, error) {
 	}
 
 	server := httptransport.NewRouter(deps, cfg)
+	n := cfg.Nesting
+	worker := maintenance.New(postgres.NewNestingOperationRepository(db), maintenance.Options{Enabled: n.CleanupEnabled, ExpiryInterval: n.ExpiryInterval, CleanupInterval: n.CleanupInterval, Retention: n.ResultRetention, BatchSize: n.CleanupBatchSize, QueryTimeout: n.CleanupQueryTimeout}, log, nil)
 
 	return &App{
 		cfg:    cfg,
+		worker: worker,
 		log:    log,
 		server: server,
 		db:     db,
@@ -62,6 +69,8 @@ func New() (*App, error) {
 }
 
 func (a *App) Run() error {
+	a.worker.Start()
+	defer a.worker.Stop()
 	addr := fmt.Sprintf(":%d", a.cfg.HTTP.Port)
 
 	a.log.Info(
@@ -74,16 +83,21 @@ func (a *App) Run() error {
 }
 
 func (a *App) Stop() {
-	if a.server != nil {
-		if err := a.server.Shutdown(); err != nil {
-			a.log.Error("failed to shutdown server", "error", err)
+	a.stopOnce.Do(func() {
+		if a.worker != nil {
+			a.worker.Stop()
 		}
-	}
-	if a.db != nil {
-		if err := a.db.Close(); err != nil {
-			a.log.Error("failed to close DB", "error", err)
+		if a.server != nil {
+			if err := a.server.Shutdown(); err != nil {
+				a.log.Error("failed to shutdown server", "error", err)
+			}
 		}
-	}
+		if a.db != nil {
+			if err := a.db.Close(); err != nil {
+				a.log.Error("failed to close DB", "error", err)
+			}
+		}
 
-	a.log.Info("application stopped")
+		a.log.Info("application stopped")
+	})
 }

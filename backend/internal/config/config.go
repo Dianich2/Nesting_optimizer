@@ -5,13 +5,20 @@ import (
 	"net"
 	"net/url"
 	"strconv"
+	"time"
 
 	"github.com/ilyakaznacheev/cleanenv"
 )
 
 type NestingConfig struct {
-	Workers int `env:"WORKERS" env-default:"2"`
-	Queue   int `env:"QUEUE" env-default:"4"`
+	CleanupEnabled      bool          `env:"CLEANUP_ENABLED" env-default:"true"`
+	ExpiryInterval      time.Duration `env:"EXPIRY_INTERVAL" env-default:"15s"`
+	CleanupInterval     time.Duration `env:"CLEANUP_INTERVAL" env-default:"1h"`
+	ResultRetention     time.Duration `env:"RESULT_RETENTION" env-default:"720h"`
+	CleanupBatchSize    int           `env:"CLEANUP_BATCH_SIZE" env-default:"100"`
+	CleanupQueryTimeout time.Duration `env:"CLEANUP_QUERY_TIMEOUT" env-default:"5s"`
+	Workers             int           `env:"WORKERS" env-default:"2"`
+	Queue               int           `env:"QUEUE" env-default:"4"`
 }
 
 type Config struct {

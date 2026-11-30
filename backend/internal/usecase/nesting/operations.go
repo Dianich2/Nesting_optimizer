@@ -81,6 +81,11 @@ func (uc *RunNestingUseCase) runCoordinated(ctx context.Context, input RunNestin
 		defer cancel()
 		_ = uc.Operations.Finish(cleanup, input.ProjectSurfaceID, key, token, OperationStatus{Status: "failed", Failure: failure})
 		_, saved, readErr := uc.Operations.Find(cleanup, input.ProjectSurfaceID, key)
+		if readErr == nil && saved != nil && saved.ResultExpired {
+			output = RunNestingOutput{}
+			operationErr = resultExpired()
+			return
+		}
 		if readErr == nil && saved != nil && saved.Status == "completed" && saved.Result != nil {
 			output = *saved.Result
 			operationErr = nil
@@ -151,6 +156,9 @@ func (uc *RunNestingUseCase) awaitOperation(ctx context.Context, surfaceID int64
 		}
 		if !bytes.Equal(hash, savedHash) {
 			return RunNestingOutput{}, apperror.Conflict("idempotency key already used for different nesting parameters")
+		}
+		if saved.ResultExpired {
+			return RunNestingOutput{}, resultExpired()
 		}
 		if saved.Failure != nil {
 			return RunNestingOutput{}, geometryerror.Restore(&apperror.AppError{Code: saved.Failure.Code, Message: saved.Failure.Message, Details: saved.Failure.Details})
@@ -223,9 +231,10 @@ func Fingerprint(input RunNestingInput) ([32]byte, error) {
 }
 
 type OperationStatus struct {
-	Status  string
-	Result  *RunNestingOutput
-	Failure *OperationFailure
+	ResultExpired bool `json:",omitempty"`
+	Status        string
+	Result        *RunNestingOutput
+	Failure       *OperationFailure
 }
 
 type OperationFailure struct {
@@ -247,6 +256,9 @@ func (uc *RunNestingUseCase) GetOperation(ctx context.Context, userID, projectID
 		return OperationStatus{}, apperror.Internal("read nesting operation", err)
 	}
 	if saved != nil {
+		if saved.ResultExpired {
+			return OperationStatus{}, resultExpired()
+		}
 		return *saved, nil
 	}
 
@@ -258,4 +270,8 @@ func operationSurfaceError(err error) error {
 		return apperror.NotFound("project surface not found")
 	}
 	return apperror.Internal("read project surface", err)
+}
+
+func resultExpired() error {
+	return &apperror.AppError{Code: apperror.AppCodeResultExpired, Message: "nesting technical result retention expired"}
 }

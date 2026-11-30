@@ -70,15 +70,54 @@ func (r *NestingOperationRepository) FinalizeExpiredForSurface(ctx context.Conte
 }
 
 func (r *NestingOperationRepository) finalizeExpired(ctx context.Context, surfaceID int64, key *uuid.UUID, userID, projectID int64) error {
-	_, err := r.db.ExecContext(ctx, `WITH expired AS (
- UPDATE nesting_operations SET state='failed',response='{"Status":"failed","Failure":{"Code":"nesting_timeout","Message":"nesting execution timed out"}}'
- WHERE project_surface_id=$1 AND state='running' AND lease_expires_at<=clock_timestamp()
- AND (($2::uuid IS NOT NULL AND operation_key=$2::uuid) OR ($2::uuid IS NULL AND EXISTS(
- SELECT 1 FROM project_surfaces s JOIN projects p ON p.id=s.project_id
- WHERE s.id=$1 AND p.id=$3 AND p.user_id=$4))) RETURNING project_surface_id,operation_key
- ) UPDATE nesting_runs n SET status='timeout',finished_at=clock_timestamp(),error_code='nesting_timeout',error_message='nesting execution timed out'
- FROM expired e WHERE n.project_surface_id=e.project_surface_id AND n.operation_key=e.operation_key AND n.status='running'`, surfaceID, key, projectID, userID)
+	_, err := r.expire(ctx, surfaceID, key, userID, projectID, nil, false)
 	return err
+}
+
+// ExpireBatch never waits for a row owned by another finalizer/COMMIT.
+func (r *NestingOperationRepository) ExpireBatch(ctx context.Context, limit int) (int, error) {
+	return r.expire(ctx, 0, nil, 0, 0, limit, true)
+}
+
+func (r *NestingOperationRepository) expire(ctx context.Context, surfaceID int64, key *uuid.UUID, userID, projectID int64, limit any, global bool) (int, error) {
+	lock := "FOR UPDATE"
+	if global {
+		lock += " SKIP LOCKED"
+	}
+	var count int
+	err := r.db.GetContext(ctx, &count, `WITH cutoff AS MATERIALIZED(SELECT clock_timestamp() AS ts), picked AS MATERIALIZED (
+ SELECT project_surface_id,operation_key FROM nesting_operations
+ WHERE state='running' AND lease_expires_at<=(SELECT ts FROM cutoff)
+ AND ($6 OR (project_surface_id=$1 AND (($2::uuid IS NOT NULL AND operation_key=$2::uuid) OR
+ ($2::uuid IS NULL AND EXISTS(SELECT 1 FROM project_surfaces s JOIN projects p ON p.id=s.project_id WHERE s.id=$1 AND p.id=$3 AND p.user_id=$4)))))
+ ORDER BY lease_expires_at,project_surface_id,operation_key LIMIT $5 `+lock+`
+ ), expired AS (
+ UPDATE nesting_operations o SET state='failed',finished_at=clock_timestamp(),
+ response='{"Status":"failed","Failure":{"Code":"nesting_timeout","Message":"nesting execution timed out"}}'
+ FROM picked p WHERE o.project_surface_id=p.project_surface_id AND o.operation_key=p.operation_key
+ AND o.state='running' AND o.lease_expires_at<=clock_timestamp()
+ RETURNING o.project_surface_id,o.operation_key,o.finished_at
+ ), history AS (
+ UPDATE nesting_runs n SET status='timeout',finished_at=e.finished_at,error_code='nesting_timeout',error_message='nesting execution timed out'
+ FROM expired e WHERE n.project_surface_id=e.project_surface_id AND n.operation_key=e.operation_key AND n.status='running' RETURNING n.id
+ ) SELECT count(*) FROM expired`, surfaceID, key, projectID, userID, limit, global)
+	return count, err
+}
+
+func (r *NestingOperationRepository) CompactBatch(ctx context.Context, limit int, retention time.Duration) (int, error) {
+	var count int
+	err := r.db.GetContext(ctx, &count, `WITH cutoff AS MATERIALIZED(SELECT clock_timestamp()-($2*interval '1 second') AS ts), picked AS MATERIALIZED (
+ SELECT project_surface_id,operation_key FROM nesting_operations
+ WHERE state IN ('completed','failed') AND finished_at IS NOT NULL AND result_purged_at IS NULL
+ AND finished_at<=(SELECT ts FROM cutoff)
+ ORDER BY finished_at,project_surface_id,operation_key LIMIT $1 FOR UPDATE SKIP LOCKED
+ ), compacted AS (
+ UPDATE nesting_operations o SET response=jsonb_build_object('Status',o.state,'ResultExpired',true),result_purged_at=clock_timestamp()
+ FROM picked p WHERE o.project_surface_id=p.project_surface_id AND o.operation_key=p.operation_key
+ AND o.state IN ('completed','failed') AND o.finished_at IS NOT NULL AND o.result_purged_at IS NULL
+ AND o.finished_at<=(SELECT ts FROM cutoff) RETURNING o.operation_key
+ ) SELECT count(*) FROM compacted`, limit, retention.Seconds())
+	return count, err
 }
 
 func (r *NestingOperationRepository) Find(ctx context.Context, surfaceID int64, key uuid.UUID) ([]byte, *nestingcase.OperationStatus, error) {
@@ -123,16 +162,16 @@ func (r *NestingOperationRepository) Finish(ctx context.Context, surfaceID int64
 	}
 	var finalized bool
 	err = r.db.GetContext(ctx, &finalized, `WITH finalized AS (
- UPDATE nesting_operations SET state=$4,response=CASE
+ UPDATE nesting_operations SET state=$4,finished_at=clock_timestamp(),response=CASE
  WHEN $4='failed' AND lease_expires_at<=clock_timestamp() THEN '{"Status":"failed","Failure":{"Code":"nesting_timeout","Message":"nesting execution timed out"}}'::jsonb
  WHEN $4='failed' AND cancel_requested THEN '{"Status":"failed","Failure":{"Code":"nesting_cancelled","Message":"nesting was cancelled"}}'::jsonb
  ELSE $5::jsonb END
  WHERE project_surface_id=$1 AND operation_key=$2 AND lease_token=$3 AND state='running'
  AND ($4<>'completed' OR (NOT cancel_requested AND lease_expires_at>clock_timestamp()))
- RETURNING project_surface_id,operation_key,state,response
+ RETURNING project_surface_id,operation_key,state,response,finished_at
  ), history AS (
  UPDATE nesting_runs n SET status=CASE WHEN f.state='completed' THEN 'completed' WHEN f.response->'Failure'->>'Code'='nesting_cancelled' THEN 'cancelled' WHEN f.response->'Failure'->>'Code'='nesting_timeout' THEN 'timeout' ELSE 'failed' END,
- finished_at=clock_timestamp(),
+ finished_at=f.finished_at,
  placed_count=CASE WHEN f.state='completed' THEN ($6::jsonb->>'PlacedCount')::integer END,
  surface_area=CASE WHEN f.state='completed' THEN ($6::jsonb->>'SurfaceArea')::float8 END,
  placed_area=CASE WHEN f.state='completed' THEN ($6::jsonb->>'PlacedArea')::float8 END,

@@ -34,6 +34,17 @@ func browserHistoryFixture(ctx context.Context, db *sqlx.DB, r *http.Request) (m
 		return nil, e
 	}
 	repo := postgres.NewNestingOperationRepository(db)
+	if r.URL.Query().Get("history_fixture") == "compact" {
+		key, e := uuid.Parse(r.URL.Query().Get("key"))
+		if e != nil {
+			return nil, e
+		}
+		if _, e = db.ExecContext(ctx, "UPDATE nesting_operations SET finished_at=clock_timestamp()-interval '31 days' WHERE project_surface_id=$1 AND operation_key=$2 AND state IN ('completed','failed')", id, key); e != nil {
+			return nil, e
+		}
+		n, e := repo.CompactBatch(ctx, 100, 720*time.Hour)
+		return map[string]any{"compacted": n}, e
+	}
 	zero := uc.RunNestingOutput{Metrics: opt.Metrics{RequestedCount: 1, PlacedCount: 0, SurfaceArea: 10000}}
 	if r.URL.Query().Get("history_fixture") == "finish" {
 		key, e := uuid.Parse(r.URL.Query().Get("key"))

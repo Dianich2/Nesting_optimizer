@@ -28,13 +28,14 @@ func NewNestingHandler(
 
 // godoc: RunNesting godoc
 // @Summary Run automatic nesting
-// @Description Calculate and save automatic nesting. Writes are atomic and reject stale source snapshots. The JSON body must contain only documented fields.
+// @Description Calculate and save automatic nesting. Writes are atomic and reject stale source snapshots. A reused UUID checks fingerprint first (409 on mismatch), then returns the durable response or 410 nesting_result_expired after compaction, without recomputing. The JSON body must contain only documented fields.
 // @Accept json
 // @Produce json
 // @Param project_id path int true "Project ID"
 // @Param project_surface_id path int true "Project Surface ID"
 // @Param Idempotency-Key header string false "UUID for safe retry"
 // @Failure 409 {object} httperror.ErrorResponse
+// @Failure 410 {object} httperror.ErrorResponse "nesting_result_expired: original technical payload removed; UUID remains protected"
 // @Failure 408 {object} httperror.ErrorResponse
 // @Param nestingParams body dto.RunNestingRequest true "Nesting Params"
 // @Success 200 {object} dto.RunNestingResponse
@@ -97,12 +98,14 @@ func (h *NestingHandler) Run(c fiber.Ctx) error {
 }
 
 // @Summary Read nesting operation status
+// @Description Owner-scoped status. Compacted operations return 410 nesting_result_expired; unknown UUID retains unknown status.
 // @Produce json
 // @Param project_id path int true "Project ID"
 // @Param project_surface_id path int true "Project surface ID"
 // @Param kind query string false "Operation type (default: save)" Enums(save)
 // @Param operation_key path string true "Idempotency UUID"
 // @Success 200 {object} dto.NestingOperationResponse
+// @Failure 410 {object} httperror.ErrorResponse "nesting_result_expired"
 // @Failure 400 {object} httperror.ErrorResponse
 // @Failure 404 {object} httperror.ErrorResponse
 // @Security BearerAuth

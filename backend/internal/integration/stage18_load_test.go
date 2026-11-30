@@ -633,9 +633,9 @@ func TestStage18RetainedLoadAudit(t *testing.T) {
 			continue
 		}
 		var current bool
-		requireProcessGet(t, db, &current, "SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=$1 AND table_name='nesting_runs' AND column_name='status')", name)
+		requireProcessGet(t, db, &current, "SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=$1 AND table_name='nesting_operations' AND column_name='result_purged_at')", name)
 		if !current {
-			t.Log("SKIP older retained schema without lifecycle history", name)
+			t.Log("SKIP older retained schema without maintenance metadata", name)
 			continue
 		}
 		var count int
