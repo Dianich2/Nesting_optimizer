@@ -1652,10 +1652,11 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
+                "description": "Includes running, completed, cancelled, timeout and failed runs. Unknown metrics and timestamps are null. duration_ms measures computation; started_at/finished_at measure the full lifecycle.",
                 "produces": [
                     "application/json"
                 ],
-                "summary": "List saved nesting runs",
+                "summary": "List nesting run lifecycle history",
                 "parameters": [
                     {
                         "type": "integer",
@@ -3321,7 +3322,20 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "duration_ms": {
-                    "type": "integer"
+                    "type": "integer",
+                    "x-nullable": true
+                },
+                "error_code": {
+                    "type": "string",
+                    "x-nullable": true
+                },
+                "error_message": {
+                    "type": "string",
+                    "x-nullable": true
+                },
+                "finished_at": {
+                    "type": "string",
+                    "x-nullable": true
                 },
                 "id": {
                     "type": "integer"
@@ -3329,23 +3343,45 @@ const docTemplate = `{
                 "keep_existing": {
                     "type": "boolean"
                 },
+                "operation_key": {
+                    "type": "string",
+                    "x-nullable": true
+                },
                 "parameters": {
                     "type": "object"
                 },
                 "placed_area": {
-                    "type": "number"
+                    "type": "number",
+                    "x-nullable": true
                 },
                 "placed_count": {
-                    "type": "integer"
+                    "type": "integer",
+                    "x-nullable": true
                 },
                 "requested_count": {
                     "type": "integer"
                 },
+                "started_at": {
+                    "type": "string",
+                    "x-nullable": true
+                },
+                "status": {
+                    "type": "string",
+                    "enum": [
+                        "running",
+                        "completed",
+                        "cancelled",
+                        "timeout",
+                        "failed"
+                    ]
+                },
                 "surface_area": {
-                    "type": "number"
+                    "type": "number",
+                    "x-nullable": true
                 },
                 "utilization": {
-                    "type": "number"
+                    "type": "number",
+                    "x-nullable": true
                 }
             }
         },

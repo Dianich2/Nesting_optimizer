@@ -530,10 +530,17 @@ func auditRetainedLoadResults(t *testing.T, f nestingFixture) {
 	t.Helper()
 	var completed, runs int
 	requireProcessGet(t, f.db, &completed, "SELECT count(*) FROM nesting_operations WHERE state='completed'")
-	requireProcessGet(t, f.db, &runs, "SELECT count(*) FROM nesting_runs")
+	requireProcessGet(t, f.db, &runs, "SELECT count(*) FROM nesting_runs WHERE status='completed'")
 	if completed != runs {
 		t.Fatalf("atomic durable history: completed=%d runs=%d", completed, runs)
 	}
+	assertHistoryAgreement(t, f)
+	var missing int
+	requireProcessGet(t, f.db, &missing, `SELECT count(*) FROM nesting_operations o LEFT JOIN nesting_runs r USING(project_surface_id,operation_key) WHERE r.id IS NULL`)
+	if missing != 0 {
+		t.Fatal("new load operations missing history")
+	}
+
 	rows, e := f.db.Queryx(`SELECT o.response,ST_AsBinary(s.geometry) FROM nesting_operations o JOIN project_surfaces s ON s.id=o.project_surface_id WHERE o.state='completed'`)
 	if e != nil {
 		t.Fatal(e)
@@ -623,6 +630,12 @@ func TestStage18RetainedLoadAudit(t *testing.T) {
 		var exists bool
 		requireProcessGet(t, db, &exists, "SELECT to_regclass($1) IS NOT NULL", name+".project_surfaces")
 		if !exists {
+			continue
+		}
+		var current bool
+		requireProcessGet(t, db, &current, "SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=$1 AND table_name='nesting_runs' AND column_name='status')", name)
+		if !current {
+			t.Log("SKIP older retained schema without lifecycle history", name)
 			continue
 		}
 		var count int
@@ -778,7 +791,8 @@ func TestStage18HeterogeneousOccupied(t *testing.T) {
 				items := result.r["placements"].([]any)
 				f.counts(t, len(items)+1, 1)
 			} else {
-				f.counts(t, 1, 0)
+				f.counts(t, 1, 1)
+				f.historyStatuses(t, "timeout")
 			}
 			var count int
 			requireProcessGet(t, f.db, &count, "SELECT count(*) FROM placements WHERE id=$1 AND x=80 AND y=80", oldID)

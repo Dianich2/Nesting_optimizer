@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/google/uuid"
+	"github.com/lib/pq"
+	domainprojectsurface "server_nesting_optimizer/internal/domain/project_surface"
 	nestingcase "server_nesting_optimizer/internal/usecase/nesting"
 	"server_nesting_optimizer/pkg/apperror"
 	"time"
@@ -45,6 +47,13 @@ func (r *NestingOperationRepository) Reserve(ctx context.Context, surfaceID int6
  INSERT INTO nesting_runs(project_surface_id,operation_key,algorithm,keep_existing,requested_count,parameters,status,started_at)
  SELECT project_surface_id,operation_key,$7,$8,$9,$6::jsonb,'running',clock_timestamp() FROM registered WHERE $6::jsonb IS NOT NULL RETURNING id
  ) SELECT EXISTS(SELECT 1 FROM registered)`, surfaceID, key, hash, token, max(int64(0), time.Until(expires).Milliseconds()), parameters, algorithm, keep, requested)
+	// Deletion may win after the use case's ownership read. Only this exact FK
+	// denotes a missing surface; other SQL failures remain internal errors.
+	var sqlErr *pq.Error
+	if errors.As(err, &sqlErr) && sqlErr.Code == "23503" &&
+		(sqlErr.Constraint == "nesting_operations_project_surface_id_fkey" || sqlErr.Constraint == "nesting_runs_project_surface_id_fkey") {
+		return false, domainprojectsurface.ErrNotFound
+	}
 	return owned, err
 }
 

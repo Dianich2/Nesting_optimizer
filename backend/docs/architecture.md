@@ -896,3 +896,10 @@ Swagger используется для документирования HTTP AP
 Настоящий документ отражает текущее состояние архитектуры проекта и служит основой для её дальнейшего развития.
 
 Все изменения архитектуры должны сопровождаться обновлением соответствующей документации и, при необходимости, созданием нового Architecture Decision Record.
+
+
+## Lifecycle history
+
+The application registers `nesting_operations` and a `running` row in `nesting_runs` in one SQL statement, before compute admission. Commit validates the snapshot and result geometry and finalizes placements, history and the technical receipt atomically. Terminal failure reconciliation updates both tables after rollback. The operation row/token arbitrates completion and cancellation. Expired leases become timeout during status/history access; this logic is available for a future worker. No cleanup worker or retention policy runs today.
+
+History statuses are running/completed/cancelled/timeout/failed, while technical states remain running/completed/failed. Historical success metrics remain intact and unknown lifecycle metadata is NULL. Failed runs have NULL result metrics. Computation duration and total lifecycle duration are distinct. History has no foreign key to the operation row. The history endpoint uses owner/surface scoping and deterministic created_at DESC, id DESC pagination.

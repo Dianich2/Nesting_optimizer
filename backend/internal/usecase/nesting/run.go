@@ -320,10 +320,6 @@ func (uc *RunNestingUseCase) calculate(ctx context.Context, input RunNestingInpu
 	return calculatedLayout{result: result, placements: preparedPlacements, duration: duration, snapshot: snapshot}, nil
 }
 
-func (uc *RunNestingUseCase) execute(ctx context.Context, input RunNestingInput) (RunNestingOutput, error) {
-	return uc.executeAndCommit(ctx, input, nil)
-}
-
 func (uc *RunNestingUseCase) executeAndCommit(ctx context.Context, input RunNestingInput, finish func(context.Context, RunNestingOutput) error) (RunNestingOutput, error) {
 	computed, err := uc.calculate(ctx, input)
 	if err != nil {

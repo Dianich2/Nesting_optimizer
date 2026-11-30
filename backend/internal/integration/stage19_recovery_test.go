@@ -85,7 +85,7 @@ func TestStage19PGRecovery(t *testing.T) {
 	}
 	requireProcessStatus(t, processRequest(b.base, token, "POST", path, completed, body), 200)
 	var runs int
-	requireProcessGet(t, f.db, &runs, "SELECT count(*) FROM nesting_runs")
+	requireProcessGet(t, f.db, &runs, "SELECT count(*) FROM nesting_runs WHERE status='completed'")
 	if runs != 1 {
 		t.Fatal("completed replay duplicated or interrupted operation committed")
 	}
@@ -101,6 +101,8 @@ func TestStage19PGRecovery(t *testing.T) {
 		t.Fatal(e)
 	}
 	requireProcessStatus(t, processRequest(b.base, token, "POST", path, uuid.NewString(), body), 200)
+	requireProcessHistory(t, f.db, pending, "unsuccessful")
+	assertHistoryAgreement(t, f)
 	auditLoadState(t, f)
 }
 

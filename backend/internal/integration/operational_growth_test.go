@@ -54,7 +54,7 @@ func TestOperationalGrowth(t *testing.T) {
 		}
 		if i%50 == 0 {
 			key, token := uuid.New(), uuid.New()
-			owned, e := f.uc.Operations.Reserve(ctx, 1, key, hash[:], token, time.Now().Add(-time.Second))
+			owned, e := f.uc.Operations.Reserve(ctx, 1, key, hash[:], token, time.Now().Add(-time.Second), f.input)
 			if e != nil || !owned {
 				t.Fatalf("reserve expired fixture: %v", e)
 			}
@@ -67,7 +67,7 @@ func TestOperationalGrowth(t *testing.T) {
 			operationalSnapshot(t, f, i, started, durations)
 		}
 	}
-	f.counts(t, 1, committedSaves)
+	f.counts(t, 1, committedSaves+committedSaves/50)
 	if f.gate.calls.Load() != committedSaves {
 		t.Fatalf("actual Optimize count %d want %d", f.gate.calls.Load(), committedSaves)
 	}
@@ -78,6 +78,7 @@ func TestOperationalGrowth(t *testing.T) {
 	if running != 0 || completed != committedSaves || expired != committedSaves/50 {
 		t.Fatalf("unexpected SQL terminal counts: running=%d completed=%d expired=%d", running, completed, expired)
 	}
+	assertHistoryAgreement(t, f)
 	// Both the oldest and newest receipts remain replayable. Reading the oldest
 	// receipt must leave the newest placement in place.
 	for _, c := range []struct {
@@ -91,7 +92,7 @@ func TestOperationalGrowth(t *testing.T) {
 			t.Fatalf("permanent save replay changed: %v", e)
 		}
 	}
-	f.counts(t, 1, committedSaves)
+	f.counts(t, 1, committedSaves+committedSaves/50)
 	var placementID int64
 	requireProcessGet(t, f.db, &placementID, "SELECT id FROM placements")
 	if placementID != latestResult.Placements[0].ID || f.gate.calls.Load() != committedSaves {

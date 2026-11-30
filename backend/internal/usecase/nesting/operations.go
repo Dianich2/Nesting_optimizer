@@ -45,6 +45,7 @@ func (uc *RunNestingUseCase) runCoordinated(ctx context.Context, input RunNestin
 	if _, err := uc.projectSurfaceRepository.GetByID(ctx, input.UserID, input.ProjectID, input.ProjectSurfaceID); err != nil {
 		return output, operationSurfaceError(err)
 	}
+
 	hash, err := Fingerprint(input)
 	if err != nil {
 		return output, apperror.Internal("encode nesting parameters", err)
@@ -56,6 +57,9 @@ func (uc *RunNestingUseCase) runCoordinated(ctx context.Context, input RunNestin
 	}
 	owned, err := uc.Operations.Reserve(ctx, input.ProjectSurfaceID, key, hash[:], token, deadline, input)
 	if err != nil {
+		if errors.Is(err, domainprojectsurface.ErrNotFound) {
+			return output, operationSurfaceError(err)
+		}
 		return output, apperror.Internal("reserve nesting operation", err)
 	}
 	if !owned {
@@ -183,7 +187,11 @@ func (uc *RunNestingUseCase) watchCancellation(parent context.Context, surfaceID
 				requested, err := uc.Operations.CancellationRequested(ctx, surfaceID, key, token)
 				if err != nil {
 					if ctx.Err() == nil {
-						cancel(apperror.Internal("monitor nesting cancellation", err))
+						if app, ok := apperror.As(err); ok && app.Code == apperror.AppCodeNotFound {
+							cancel(err)
+						} else {
+							cancel(apperror.Internal("monitor nesting cancellation", err))
+						}
 					}
 					return
 				}

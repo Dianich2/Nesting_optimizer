@@ -51,22 +51,22 @@ type RunNestingResponse struct {
 }
 
 type NestingHistoryItem struct {
-	OperationKey   *string         `json:"operation_key"`
-	Status         string          `json:"status"`
-	StartedAt      *time.Time      `json:"started_at"`
-	FinishedAt     *time.Time      `json:"finished_at"`
-	ErrorCode      *string         `json:"error_code"`
-	ErrorMessage   *string         `json:"error_message"`
+	OperationKey   *string         `json:"operation_key" extensions:"x-nullable"`
+	Status         string          `json:"status" enums:"running,completed,cancelled,timeout,failed"`
+	StartedAt      *time.Time      `json:"started_at" extensions:"x-nullable"`
+	FinishedAt     *time.Time      `json:"finished_at" extensions:"x-nullable"`
+	ErrorCode      *string         `json:"error_code" extensions:"x-nullable"`
+	ErrorMessage   *string         `json:"error_message" extensions:"x-nullable"`
 	Parameters     json.RawMessage `json:"parameters,omitempty" swaggertype:"object"`
 	ID             int64           `json:"id"`
 	Algorithm      string          `json:"algorithm"`
 	KeepExisting   bool            `json:"keep_existing"`
 	RequestedCount int             `json:"requested_count"`
-	PlacedCount    *int            `json:"placed_count"`
-	SurfaceArea    *float64        `json:"surface_area"`
-	PlacedArea     *float64        `json:"placed_area"`
-	Utilization    *float64        `json:"utilization"`
-	DurationMS     *int64          `json:"duration_ms"`
+	PlacedCount    *int            `json:"placed_count" extensions:"x-nullable"`
+	SurfaceArea    *float64        `json:"surface_area" extensions:"x-nullable"`
+	PlacedArea     *float64        `json:"placed_area" extensions:"x-nullable"`
+	Utilization    *float64        `json:"utilization" extensions:"x-nullable"`
+	DurationMS     *int64          `json:"duration_ms" extensions:"x-nullable"`
 	CreatedAt      time.Time       `json:"created_at"`
 }
 

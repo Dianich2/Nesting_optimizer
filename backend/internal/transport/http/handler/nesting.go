@@ -138,7 +138,8 @@ func (h *NestingHandler) GetOperation(c fiber.Ctx) error {
 	return c.JSON(response)
 }
 
-// @Summary List saved nesting runs
+// @Summary List nesting run lifecycle history
+// @Description Includes running, completed, cancelled, timeout and failed runs. Unknown metrics and timestamps are null. duration_ms measures computation; started_at/finished_at measure the full lifecycle.
 // @Produce json
 // @Param project_id path int true "Project ID"
 // @Param project_surface_id path int true "Project surface ID"

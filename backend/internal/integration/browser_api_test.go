@@ -118,6 +118,15 @@ func TestBrowserAcceptanceAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	stats := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("history_fixture") != "" {
+			fixture, err := browserHistoryFixture(r.Context(), db, r)
+			if err != nil {
+				http.Error(w, "history fixture failed", 500)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(fixture)
+			return
+		}
 		result := map[string]any{"optimize_calls": calls.Load()}
 		if raw := r.URL.Query().Get("surface_id"); raw != "" {
 			id, err := strconv.ParseInt(raw, 10, 64)
@@ -133,7 +142,7 @@ func TestBrowserAcceptanceAPI(t *testing.T) {
 				http.Error(w, "test query failed", 500)
 				return
 			}
-			if err := db.GetContext(ctx, &runs, "SELECT count(*) FROM nesting_runs WHERE project_surface_id=$1", id); err != nil {
+			if err := db.GetContext(ctx, &runs, "SELECT count(*) FROM nesting_runs WHERE project_surface_id=$1 AND status='completed'", id); err != nil {
 				http.Error(w, "test query failed", 500)
 				return
 			}
@@ -143,6 +152,12 @@ func TestBrowserAcceptanceAPI(t *testing.T) {
 			}
 			result["placements"] = count
 			result["nesting_runs"] = runs
+			var registered int
+			if err := db.GetContext(ctx, &registered, "SELECT count(*) FROM nesting_runs WHERE project_surface_id=$1", id); err != nil {
+				w.WriteHeader(500)
+				return
+			}
+			result["registered_runs"] = registered
 			result["layout_hash"] = fmt.Sprintf("%x", sha256.Sum256([]byte(snapshot)))
 		}
 		_ = json.NewEncoder(w).Encode(result)

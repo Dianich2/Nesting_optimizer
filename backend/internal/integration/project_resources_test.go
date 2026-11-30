@@ -58,6 +58,11 @@ func newTestSchema(t *testing.T) *sqlx.DB {
 	}
 	t.Logf("database gate: database=%s user=%s PostGIS=%s", database, user, postgis)
 
+	var initialSchema string
+	if err = db.Get(&initialSchema, "SELECT current_schema()"); err != nil || initialSchema == "" {
+		t.Fatal("cannot verify initial test schema")
+	}
+	t.Logf("initial test schema=%s; allocating a new private schema", initialSchema)
 	schema := fmt.Sprintf("test_%d", time.Now().UnixNano())
 	if _, err = db.Exec("CREATE SCHEMA " + schema); err != nil {
 		t.Fatal(err)
