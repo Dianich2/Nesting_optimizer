@@ -1,0 +1,103 @@
+# Opt-in local demo stack. Always select an explicit project and env-file.
+x-database-environment: &database-environment
+  DB_HOST: postgres
+  DB_PORT: 5432
+  DB_USER: ${STACK_DB_USER:?Set STACK_DB_USER}
+  DB_PASSWORD: ${STACK_DB_PASSWORD:?Set STACK_DB_PASSWORD}
+  DB_NAME: ${STACK_DB_NAME:?Set STACK_DB_NAME}
+  DB_SSL_MODE: disable
+services:
+  postgres:
+    image: postgis/postgis:16-3.4@sha256:44126d872ac91993766c341e369c539e8196614321765d36a6f1bab0419a5fa5
+    environment:
+      POSTGRES_DB: ${STACK_DB_NAME:?Set STACK_DB_NAME in the stack env-file}
+      POSTGRES_USER: ${STACK_DB_USER:?Set STACK_DB_USER in the stack env-file}
+      POSTGRES_PASSWORD: ${STACK_DB_PASSWORD:?Set STACK_DB_PASSWORD in the stack env-file}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -h 127.0.0.1 -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}" && PGPASSWORD="$${POSTGRES_PASSWORD}" psql -X -h 127.0.0.1 -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}" -v ON_ERROR_STOP=1 -Atqc "SELECT postgis_version()" >/dev/null']
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+    stop_grace_period: 60s
+    mem_limit: 512m
+    cpus: 1
+    pids_limit: 256
+    networks: [local]
+
+  api:
+    build:
+      context: ./backend
+      target: runtime
+    environment:
+      APP_ENV: local
+      HTTP_PORT: 8082
+      HTTP_BROWSER_ORIGIN: ${STACK_BROWSER_ORIGIN:-http://localhost:8080}
+      <<: *database-environment
+      JWT_ACCESS_SECRET: ${STACK_JWT_ACCESS_SECRET:?Set STACK_JWT_ACCESS_SECRET}
+      JWT_REFRESH_SECRET: ${STACK_JWT_REFRESH_SECRET:?Set STACK_JWT_REFRESH_SECRET}
+      SECURITY_BCRYPT_COST: 12
+      NESTING_WORKERS: ${NESTING_WORKERS:-2}
+      NESTING_QUEUE: ${NESTING_QUEUE:-4}
+      NESTING_CLEANUP_ENABLED: ${NESTING_CLEANUP_ENABLED:-true}
+      NESTING_EXPIRY_INTERVAL: ${NESTING_EXPIRY_INTERVAL:-15s}
+      NESTING_CLEANUP_INTERVAL: ${NESTING_CLEANUP_INTERVAL:-1h}
+      NESTING_RESULT_RETENTION: ${NESTING_RESULT_RETENTION:-720h}
+      NESTING_CLEANUP_BATCH_SIZE: ${NESTING_CLEANUP_BATCH_SIZE:-100}
+      NESTING_CLEANUP_QUERY_TIMEOUT: ${NESTING_CLEANUP_QUERY_TIMEOUT:-5s}
+      GOMEMLIMIT: 768MiB
+    depends_on:
+      postgres: {condition: service_healthy}
+    read_only: true
+    tmpfs: ['/tmp:rw,noexec,nosuid,size=16m']
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: "no"
+    stop_grace_period: 150s
+    mem_limit: 1g
+    cpus: 2
+    pids_limit: 256
+    networks: [local]
+
+  frontend:
+    build: ./frontend
+    ports: ['127.0.0.1:${STACK_UI_PORT:-8080}:8080']
+    depends_on:
+      api: {condition: service_healthy}
+    read_only: true
+    tmpfs: ['/tmp:rw,noexec,nosuid,size=64m']
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    stop_signal: SIGQUIT
+    stop_grace_period: 150s
+    restart: unless-stopped
+    mem_limit: 128m
+    cpus: 0.5
+    pids_limit: 128
+    networks: [local]
+
+  migrate:
+    profiles: [tools]
+    build:
+      context: ./backend
+      target: migrations
+    environment:
+      <<: *database-environment
+      MIGRATE_EXPECT_DATABASE: ${STACK_DB_NAME:?Set STACK_DB_NAME}
+      MIGRATE_EXPECT_USER: ${STACK_DB_USER:?Set STACK_DB_USER}
+    depends_on:
+      postgres: {condition: service_healthy}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: "no"
+    mem_limit: 512m
+    cpus: 1
+    pids_limit: 128
+    networks: [local]
+volumes:
+  postgres-data:
+networks:
+  local:

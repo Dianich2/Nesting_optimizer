@@ -2,9 +2,13 @@
 .gitignore
 .env
 .env.*
-!.env.example
 bin
 tmp
 coverage
 *.log
 .vscode
+**/*_test.go
+internal/integration
+Dockerfile*
+docker-compose*.yml
+docs/*.md

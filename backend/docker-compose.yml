@@ -4,7 +4,7 @@ services:
     container_name: nesting_postgres
     restart: unless-stopped
     ports:
-      - "${DB_PORT:-5435}:5432"
+      - "127.0.0.1:${DB_PORT:-5435}:5432"
     environment:
       POSTGRES_USER: ${DB_USER:-postgres}
       POSTGRES_PASSWORD: ${DB_PASSWORD:-postgres}
@@ -13,7 +13,7 @@ services:
       - nesting_pg_data:/var/lib/postgresql/data
     
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-postgres} -d ${DB_NAME:-nesting_optimizer}"]
+      test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}" && PGPASSWORD="$${POSTGRES_PASSWORD}" psql -X -h 127.0.0.1 -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}" -v ON_ERROR_STOP=1 -Atqc "SELECT postgis_version()" >/dev/null']
       interval: 10s
       timeout: 5s
       retries: 5

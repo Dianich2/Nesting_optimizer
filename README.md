@@ -7,11 +7,20 @@
 Требуются Go версии из `backend/go.mod`, Node.js 24, Docker Compose, PostgreSQL с PostGIS и Goose. Для браузерных тестов потребуется Chromium или Chrome.
 
 1. В `backend` скопируйте `.env.example` в `.env` и задайте параметры локальной БД и JWT. Образ PostGIS, порты и том БД определены в `backend/docker-compose.yml`.
-2. Из `backend` запустите `docker compose up -d postgres`, проверьте целевое подключение командой `make migrate-status` и на новой или тестовой БД выполните `make migrate-up`. Миграция физического удаления требует проверки резервной копии и отдельного согласования для действующей базы.
+2. Из `backend` запустите `docker compose up -d --wait postgres`, проверьте целевое подключение командой `make migrate-check EXPECT_DATABASE=имя_БД EXPECT_USER=роль` и на новой или тестовой БД выполните `make migrate-up EXPECT_DATABASE=имя_БД EXPECT_USER=роль`. Миграция физического удаления требует проверки резервной копии и отдельного согласования для действующей базы.
 3. Из `backend` запустите `go run ./cmd/api`. API по умолчанию использует порт 8082 и принимает запросы браузера с `http://localhost:5173`.
 4. Из `frontend` запустите `npm ci` и `npm run dev`. Откройте `http://localhost:5173`. Vite проксирует `/api` на локальный API. Переопределить адрес можно переменной `NESTING_API_TARGET`.
 
 OpenAPI доступен в `backend/docs/swagger.yaml` и через `/swagger/index.html` работающего API.
+
+## Полный контейнерный запуск (opt-in)
+
+Отдельный `compose.local.yml` запускает PostGIS, API и nginx со статическим Frontend,
+не заменяя локальные Go/Vite. Используйте отдельные project/env-file и явный Goose
+до запуска API. Наружу публикуется только UI на loopback. Пошаговые команды из
+чистого checkout, версии/digest, сеть, readiness, остановка и безопасное обращение
+с томами описаны в [Docker-инфраструктуре](docs/docker.md). Это локальный demo,
+а не production-ready deployment. Рабочий backend/.env для этого сценария не нужен.
 
 ## Компоненты и данные
 
