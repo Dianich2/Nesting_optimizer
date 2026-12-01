@@ -47,7 +47,7 @@ func TestMaintenanceProductionLifecycle(t *testing.T) {
 			}
 			command.Env = append(command.Env, entry)
 		}
-		command.Env = append(command.Env, "APP_ENV=test", "DB_HOST=127.0.0.1", "DB_PORT=5436", "DB_USER=nesting_lab", "DB_NAME=nesting_test", "DB_PASSWORD="+password, "DB_SSL_MODE=disable", "PGOPTIONS=-c search_path="+schema+",public", "PGAPPNAME=maintenance_"+schema, "HTTP_PORT="+strconv.Itoa(port), "NESTING_CLEANUP_ENABLED="+strconv.FormatBool(enabled), "NESTING_EXPIRY_INTERVAL=1h", "NESTING_CLEANUP_INTERVAL=1h", "NESTING_CLEANUP_QUERY_TIMEOUT=20s")
+		command.Env = append(command.Env, "APP_ENV=test", "DB_HOST="+parsed.Hostname(), "DB_PORT="+parsed.Port(), "DB_USER="+parsed.User.Username(), "DB_NAME="+strings.TrimPrefix(parsed.Path, "/"), "DB_PASSWORD="+password, "DB_SSL_MODE=disable", "PGOPTIONS=-c search_path="+schema+",public", "PGAPPNAME=maintenance_"+schema, "HTTP_PORT="+strconv.Itoa(port), "NESTING_CLEANUP_ENABLED="+strconv.FormatBool(enabled), "NESTING_EXPIRY_INTERVAL=1h", "NESTING_CLEANUP_INTERVAL=1h", "NESTING_CLEANUP_QUERY_TIMEOUT=20s")
 		command.Stdout = &logs
 		command.Stderr = &logs
 		if err := command.Start(); err != nil {

@@ -32,6 +32,7 @@ import (
 	"server_nesting_optimizer/internal/app/container"
 	"server_nesting_optimizer/internal/config"
 	sf "server_nesting_optimizer/internal/geometry/simplefeatures"
+	"server_nesting_optimizer/internal/maintenance"
 	optimizer "server_nesting_optimizer/internal/nesting"
 	"server_nesting_optimizer/internal/repository/postgres"
 	transport "server_nesting_optimizer/internal/transport/http"
@@ -219,6 +220,12 @@ func TestRealProcessWorker(t *testing.T) {
 	}
 	// Separate test-only diagnostics; never compiled into cmd/api.
 	diagnostic := http.NewServeMux()
+	// Opt-in baseline control exists only in this test executable's loopback server.
+	if enabled, ok := os.LookupEnv("NESTING_BASELINE_WORKER"); ok {
+		worker := maintenance.New(postgres.NewNestingOperationRepository(&postgres.ScopedDB{DB: db}), maintenance.Options{Enabled: enabled == "1", ExpiryInterval: 15 * time.Second, CleanupInterval: time.Hour, Retention: 720 * time.Hour, BatchSize: 100, QueryTimeout: 5 * time.Second}, nil, nil)
+		defer worker.Stop()
+		diagnostic.HandleFunc("/baseline-worker-start", func(w http.ResponseWriter, _ *http.Request) { worker.Start(); w.WriteHeader(204) })
+	}
 	diagnostic.HandleFunc("/stats", func(w http.ResponseWriter, _ *http.Request) {
 		var memory runtime.MemStats
 		runtime.ReadMemStats(&memory)
