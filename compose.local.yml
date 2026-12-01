@@ -85,6 +85,8 @@ services:
       target: migrations
     environment:
       <<: *database-environment
+      MIGRATE_EXPECT_HOST: postgres
+      MIGRATE_EXPECT_PORT: 5432
       MIGRATE_EXPECT_DATABASE: ${STACK_DB_NAME:?Set STACK_DB_NAME}
       MIGRATE_EXPECT_USER: ${STACK_DB_USER:?Set STACK_DB_USER}
     depends_on:

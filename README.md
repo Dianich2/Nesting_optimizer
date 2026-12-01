@@ -7,7 +7,7 @@
 Требуются Go версии из `backend/go.mod`, Node.js 24, Docker Compose, PostgreSQL с PostGIS и Goose. Для браузерных тестов потребуется Chromium или Chrome.
 
 1. В `backend` скопируйте `.env.example` в `.env` и задайте параметры локальной БД и JWT. Образ PostGIS, порты и том БД определены в `backend/docker-compose.yml`.
-2. Из `backend` запустите `docker compose up -d --wait postgres`, проверьте целевое подключение командой `make migrate-check EXPECT_DATABASE=имя_БД EXPECT_USER=роль` и на новой или тестовой БД выполните `make migrate-up EXPECT_DATABASE=имя_БД EXPECT_USER=роль`. Миграция физического удаления требует проверки резервной копии и отдельного согласования для действующей базы.
+2. Из `backend` запустите `docker compose up -d --wait postgres`, проверьте целевое подключение командой `make migrate-check EXPECT_HOST=localhost EXPECT_PORT=5435 EXPECT_DATABASE=имя_БД EXPECT_USER=роль` и на новой или тестовой БД выполните `make migrate-up EXPECT_HOST=localhost EXPECT_PORT=5435 EXPECT_DATABASE=имя_БД EXPECT_USER=роль`. Миграция физического удаления требует проверки резервной копии и отдельного согласования для действующей базы.
 3. Из `backend` запустите `go run ./cmd/api`. API по умолчанию использует порт 8082 и принимает запросы браузера с `http://localhost:5173`.
 4. Из `frontend` запустите `npm ci` и `npm run dev`. Откройте `http://localhost:5173`. Vite проксирует `/api` на локальный API. Переопределить адрес можно переменной `NESTING_API_TARGET`.
 

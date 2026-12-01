@@ -16,27 +16,45 @@
 ```sh
 cd backend
 docker compose up -d --wait postgres
-make migrate-check EXPECT_DATABASE=nesting_optimizer EXPECT_USER=postgres
-make migrate-status EXPECT_DATABASE=nesting_optimizer EXPECT_USER=postgres
+make migrate-check EXPECT_HOST=localhost EXPECT_PORT=5435 EXPECT_DATABASE=nesting_optimizer EXPECT_USER=postgres
+make migrate-status EXPECT_HOST=localhost EXPECT_PORT=5435 EXPECT_DATABASE=nesting_optimizer EXPECT_USER=postgres
 # Только после проверки целевой БД и резервной копии существующей установки:
-make migrate-up EXPECT_DATABASE=nesting_optimizer EXPECT_USER=postgres
+make migrate-up EXPECT_HOST=localhost EXPECT_PORT=5435 EXPECT_DATABASE=nesting_optimizer EXPECT_USER=postgres
 go run ./cmd/api
 # В другом терминале: cd frontend && npm ci && npm run dev
 ```
 
 Make больше не интерпретирует DB_PASSWORD как Make/shell-код и не строит DSN
-конкатенацией. `cmd/migrate` читает DB-конфигурацию через cleanenv, формирует URL
-через net/url и передаёт DSN Goose только через окружение. Перед Goose выполняется
-read-only проверка host/port, БД, роли, текущей схемы и PostGIS. Ожидаемые БД и роль
-нужно задать явно; без них команда завершается до подключения. Доступен
-`MIGRATIONS_ENV_FILE=/absolute/path/other.env`, рабочий .env менять не требуется.
+конкатенацией. `cmd/migrate` формирует URL через net/url и передаёт DSN Goose
+только через окружение. Перед подключением требуется точное совпадение DB_HOST,
+DB_PORT, DB_NAME и DB_USER с явно заданными EXPECT_HOST/EXPECT_PORT/EXPECT_DATABASE/
+EXPECT_USER; EXPECT_SCHEMA по умолчанию public. Host сравнивается буквально:
+localhost и 127.0.0.1 не взаимозаменяемы. Затем read-only транзакция проверяет
+фактические БД, роль, активную схему и PostGIS. Отчёт показывает также серверный
+адрес/порт: при Docker NAT серверный порт 5432 отличается от ожидаемого порта хоста.
+Эти требования действуют для всех команд, включая status.
+
+Make по умолчанию явно читает backend/.env; отсутствующий или нечитаемый файл —
+ошибка до подключения, без fallback на окружение. Другой файл задаётся через
+`MIGRATIONS_ENV_FILE=/absolute/path/other.env`. Файл — отдельный источник DB_*
+с сохранением стандартных defaults DBConfig, без экспорта остальных переменных;
+DB_* из окружения его не перекрывают. Рабочий .env менять не требуется.
+Для конфигурации только из окружения задайте `MIGRATIONS_ENV_FILE=` в Make
+или запускайте cmd/migrate без -env-file. В этом режиме .env не загружается.
+Пустой явно переданный -env-file отклоняется.
+
+Дочерний Goose v3.29.0 всегда запускается с -env=none, фиксированными каталогом
+и таблицей goose_db_version; посторонние GOOSE_* из окружения отфильтровываются.
+После команды разрешены только: для up-to/down-to одно неотрицательное десятичное
+число версии; для check/up/down/status/version/reset дополнительных аргументов нет.
+Передать флаги Goose, другой DSN, driver, каталог или таблицу после команды нельзя.
 Пароль со спецсимволами в env-file заключайте в одинарные кавычки: они сохраняют
 буквальные `$`, `#`, `?`, `@`, `/`, `%`, `+` и обратную косую черту.
 
 Для host-команд нужен Goose v3.29.0. Его сборка требует Go1.26; уже собранному
 бинарнику SDK не нужен. Само приложение требует Go1.25.7 и не зависит от
 неявной автозагрузки toolchain в Docker. Make dev сохраняет последовательность
-up/migrate/swag/run и теперь также требует явные EXPECT_DATABASE/EXPECT_USER.
+up/migrate/swag/run и теперь также требует явные EXPECT_HOST/EXPECT_PORT/EXPECT_DATABASE/EXPECT_USER.
 
 ## Полный opt-in стек
 
@@ -61,8 +79,9 @@ STACK_BROWSER_ORIGIN. `127.0.0.1` и `localhost` — разные Origin: исп
 production JWT/TLS/DB validation в приложении не ослаблялась.
 
 Миграции **не запускаются** ни из API, ни обычным up. Сервис migrate имеет профиль
-tools и запускается явным run. API откажет на несовместимой схеме. pg_isready и
-PostGIS healthcheck не подтверждают применённые миграции.
+tools и запускается явным run. Внутри migrate используется только окружение,
+с ожидаемыми host=postgres, port=5432, database/user из STACK_DB_*. API откажет
+на несовместимой схеме. pg_isready и PostGIS healthcheck не подтверждают применённые миграции.
 
 ```mermaid
 flowchart LR
@@ -161,16 +180,8 @@ PostGIS и прежние E2E запускаются отдельно. Длин�
 эксперименты не входят в Docker smoke. Контролируемый125s proxy probe — проверка
 сетевого deadline/grace, а не утверждение, что алгоритм должен вычислять125s.
 
-
-Для opt-in browser smoke production images нужны Node24, npm ci и Chromium
-(либо E2E_CHROME с абсолютным путём к установленному Chrome). На стенде использован
-/usr/bin/google-chrome. При запущенном отдельном demo-стеке:
-
-```sh
-cd frontend
-NESTING_DOCKER_URL=http://localhost:8080 NESTING_API_TARGET=http://localhost:8080 npm run test:e2e -- --config playwright.docker.config.mjs
-```
-
+Для browser smoke нужны Node24, npm ci и Chromium либо E2E_CHROME с абсолютным
+путём к установленному Chrome (в примере /usr/bin/google-chrome).
 Оба адреса должны совпадать: конфигурация отклоняет случайно выбранный другой API.
 Этот smoke создаёт синтетические записи и предназначен только для отдельной
 демонстрационной/тестовой БД, не для рабочей установки.

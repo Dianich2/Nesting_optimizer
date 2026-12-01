@@ -1,7 +1,9 @@
 APP_NAME := nesting_optimizer
 MIGRATIONS_DIR := migrations
 MIGRATIONS_ENV_FILE ?= .env
-MIGRATE_CHECK := go run ./cmd/migrate -env-file "$(MIGRATIONS_ENV_FILE)" -expect-database "$(EXPECT_DATABASE)" -expect-user "$(EXPECT_USER)"
+EXPECT_SCHEMA ?= public
+MIGRATE_ENV_ARG = $(if $(strip $(MIGRATIONS_ENV_FILE)),-env-file "$(MIGRATIONS_ENV_FILE)",)
+MIGRATE_CHECK := go run ./cmd/migrate $(MIGRATE_ENV_ARG) -expect-host "$(EXPECT_HOST)" -expect-port "$(EXPECT_PORT)" -expect-schema "$(EXPECT_SCHEMA)" -expect-database "$(EXPECT_DATABASE)" -expect-user "$(EXPECT_USER)"
 
 .PHONY: up down restart logs ps run build clean \
 	    migrate-check migrate-up migrate-down migrate-create migrate-status migrate-reset \
