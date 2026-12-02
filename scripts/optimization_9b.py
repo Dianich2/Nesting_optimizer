@@ -48,6 +48,55 @@ def paired_gate(rows,expected):
   else:result.append({'pair_id':pair,'case':a['case'],'algorithm':a['algorithm'],'status':a['status'],'wall_ratio':None})
  return result
 
+def run_native(out, meta, case, algorithm, seed, variant, phase, pair, *, binary_stem=None, mode9c=False, operations=1, track_sequences=False, runner=None, scope_dir=None):
+ stem=binary_stem or variant
+ proof=json.loads((out/(stem+'.json')).read_text());binary=out/(stem+'.test');require(sha(binary)==proof['binary_sha'],'binary changed')
+ from optimization_9b_scope import owned, guard_protected
+ database_scope=scope_dir or out
+ owned(database_scope)
+ require(tree_hash(out/('source-'+variant)/'backend')==proof['source_hash'],'source changed')
+ run_id=uuid.uuid4().hex;name=('n9c-' if mode9c else 'n9b-')+meta['id'][:8]+'-'+run_id[:12]
+ require(shell(['docker','inspect',name]).returncode != 0,'native container name collision')
+ artifact_mount=out/'profiles' if mode9c else out
+ artifact_mount.mkdir(exist_ok=True)
+ cmd=['docker','run','--name',name,'--label','nesting.9b.scope='+meta['id'],'--network=none','--cpus=2','--memory=1g','--memory-swap=1g','--pids-limit=128','--read-only','--tmpfs','/tmp:rw,noexec,nosuid,size=32m','--user',f'{os.getuid()}:{os.getgid()}','-v',str(binary)+':/bench:ro','-v',str(artifact_mount)+':/artifacts','-e','NESTING_BASELINE=1','-e','GOMAXPROCS=2','-e','GOMEMLIMIT=768MiB','-e','GOGC=100','-e','BASELINE_CASE='+case,'-e','BASELINE_ALGORITHM='+algorithm,'-e','BASELINE_SEED='+str(seed),'-e','BASELINE_LIMIT=40','-e','BASELINE_RUN_ID='+run_id]
+ if mode9c:
+  cmd+=['-e','BASELINE_9C=1','-e','BASELINE_BLOCK='+str(operations),'-e','BASELINE_9C_TRACK_SEQUENCES='+str(int(track_sequences))]
+ if phase=='profile':cmd+=['-e','BASELINE_CPU_ONLY=1','-e','BASELINE_PROFILE=/artifacts/'+run_id]
+ cmd += [meta['image'],'/bin/sh','-c','echo CGROUP_BEGIN; cat /sys/fs/cgroup/cpu.stat; /bench -test.run=^TestPerformanceBaselineRun$ -test.v -test.timeout=55s; code=$?; echo CGROUP_END; cat /sys/fs/cgroup/cpu.stat; echo MEMORY_PEAK; cat /sys/fs/cgroup/memory.peak; exit "$code"']
+ append(out/'commands.jsonl',{'run_id':run_id,'argv':cmd,'utc':time.time()})
+ row=meta|proof|{'run_id':run_id,'pair_id':pair,'variant':variant,'phase':phase,'case':case,'algorithm':algorithm,'seed':seed,'host_loadavg':os.getloadavg(),'runner_hash':sha(runner) if runner else sha(Path(__file__))};row.pop('criterion',None)
+ if mode9c:row['runner_common_hash']=sha(Path(__file__))
+ try:
+  r=shell(cmd,timeout=65);text=r.stdout+r.stderr;(out/(run_id+'.log')).write_text(text)
+  row['cgroup_data']=text[text.find('CGROUP_END'):].strip() if 'CGROUP_END' in text else None
+  found=[l.split('BASELINE_RUN ',1)[1] for l in text.splitlines() if 'BASELINE_RUN ' in l]
+  inspection=shell(['docker','inspect',name])
+  if inspection.returncode!=0:
+   row['status']='INFRA_ERROR'
+  else:
+   info=json.loads(inspection.stdout)[0];require(info['Config']['Labels'].get('nesting.9b.scope')==meta['id'],'wrong native scope')
+   row['docker_id']=info['Id'];row['oom_killed']=info['State']['OOMKilled'];row['actual_limits']={k:info['HostConfig'][k] for k in ['NanoCpus','Memory','MemorySwap','ReadonlyRootfs']}
+   if found and r.returncode==0:
+    parsed=json.loads(found[-1]);lexical=json.loads(found[-1],parse_int=str,parse_float=str);row.update(parsed)
+    corpus=row.pop('corpus',None);row['full_deterministic']=canonical({'result':lexical.get('corpus',{}).get('Result'),'fitness':lexical.get('quality',{}).get('fitness') if lexical.get('quality') else None,'error':parsed.get('error'),'status':parsed['status']})
+    if corpus:append(out/'corpus.jsonl',dict(corpus,RunID=run_id,PairID=pair,Variant=variant,Seed=seed))
+   else:row['status']='OOM' if info['State']['OOMKilled'] else 'INVALID' if '--- FAIL:' in text else 'INFRA_ERROR'
+ except subprocess.TimeoutExpired as e:
+  row['status']='WATCHDOG_TIMEOUT'
+  output=(e.stdout or b'')+(e.stderr or b'')
+  if isinstance(output,bytes):output=output.decode(errors='replace')
+  (out/(run_id+'.log')).write_text(output)
+ finally:
+  found=shell(['docker','inspect',name]);
+  if found.returncode==0:
+   info=json.loads(found.stdout)[0];require(info['Config']['Labels'].get('nesting.9b.scope')==meta['id'],'refuse native cleanup');require(info['Name']=='/'+name,'native ID/name mismatch')
+   require(any(m['Source']==str(binary) and m['Destination']=='/bench' and not m['RW'] for m in info['Mounts']),'binary mount mismatch')
+   require(any(m['Source']==str(artifact_mount) and m['Destination']=='/artifacts' for m in info['Mounts']),'artifact mount mismatch')
+   guard_protected(database_scope)
+   require(shell(['docker','rm','-f',info['Id']]).returncode==0,'native cleanup failed')
+ append(out/'runs.jsonl',row);print(phase,variant,case,algorithm,seed,row['status'],round(row.get('duration_ms',0),2),flush=True);return row
+
 def main():
  p=argparse.ArgumentParser(description=__doc__);p.add_argument('--dir',type=Path,required=True);p.add_argument('action',choices=['init','freeze','pilot','timing','differential','profiles','gate','selftest','resume','guard-confirmation']);p.add_argument('--variant',choices=['A','B']);x=p.parse_args();out=x.dir.resolve();out.mkdir(parents=True,exist_ok=True)
  if x.action=='selftest':
@@ -81,38 +130,7 @@ def main():
   r=shell(['go','test','-trimpath','-c','-o',str(binary),'./internal/nesting'],cwd=dest/'backend',env=env);require(r.returncode==0,r.stdout+r.stderr)
   proof={'variant':x.variant,'source_hash':tree_hash(dest/'backend'),'binary_sha':sha(binary),'harness_hash':sha(dest/'backend/internal/nesting/performance_baseline_test.go'),'go_version':meta['go_version'],'flags':meta['flags']};(out/(x.variant+'.json')).write_text(json.dumps(proof,indent=2));print('Frozen',x.variant,proof['binary_sha']);return
  def run(case,algorithm,seed,variant,phase,pair):
-  proof=json.loads((out/(variant+'.json')).read_text());binary=out/(variant+'.test');require(sha(binary)==proof['binary_sha'],'binary changed')
-  from optimization_9b_scope import owned, guard_protected
-  owned(out)
-  require(tree_hash(out/('source-'+variant)/'backend')==proof['source_hash'],'source changed')
-  run_id=uuid.uuid4().hex;name='n9b-'+meta['id'][:8]+'-'+run_id[:12]
-  require(shell(['docker','inspect',name]).returncode != 0,'native container name collision')
-  cmd=['docker','run','--name',name,'--label','nesting.9b.scope='+meta['id'],'--network=none','--cpus=2','--memory=1g','--memory-swap=1g','--pids-limit=128','--read-only','--tmpfs','/tmp:rw,noexec,nosuid,size=32m','--user',f'{os.getuid()}:{os.getgid()}','-v',str(binary)+':/bench:ro','-v',str(out)+':/artifacts','-e','NESTING_BASELINE=1','-e','GOMAXPROCS=2','-e','GOMEMLIMIT=768MiB','-e','GOGC=100','-e','BASELINE_CASE='+case,'-e','BASELINE_ALGORITHM='+algorithm,'-e','BASELINE_SEED='+str(seed),'-e','BASELINE_LIMIT=40','-e','BASELINE_RUN_ID='+run_id]
-  if phase=='profile':cmd+=['-e','BASELINE_CPU_ONLY=1','-e','BASELINE_PROFILE=/artifacts/'+run_id]
-  cmd += [meta['image'],'/bin/sh','-c','echo CGROUP_BEGIN; cat /sys/fs/cgroup/cpu.stat; /bench -test.run=^TestPerformanceBaselineRun$ -test.v -test.timeout=55s; code=$?; echo CGROUP_END; cat /sys/fs/cgroup/cpu.stat; echo MEMORY_PEAK; cat /sys/fs/cgroup/memory.peak; exit "$code"']
-  append(out/'commands.jsonl',{'run_id':run_id,'argv':cmd,'utc':time.time()})
-  row=meta|proof|{'run_id':run_id,'pair_id':pair,'variant':variant,'phase':phase,'case':case,'algorithm':algorithm,'seed':seed,'host_loadavg':os.getloadavg(),'runner_hash':sha(Path(__file__))};row.pop('criterion',None)
-  try:
-   r=shell(cmd,timeout=65);text=r.stdout+r.stderr;(out/(run_id+'.log')).write_text(text)
-   row['cgroup_data']=text[text.find('CGROUP_END'):].strip() if 'CGROUP_END' in text else None
-   found=[l.split('BASELINE_RUN ',1)[1] for l in text.splitlines() if 'BASELINE_RUN ' in l]
-   info=json.loads(shell(['docker','inspect',name]).stdout)[0];require(info['Config']['Labels'].get('nesting.9b.scope')==meta['id'],'wrong native scope')
-   row['docker_id']=info['Id'];row['oom_killed']=info['State']['OOMKilled'];row['actual_limits']={k:info['HostConfig'][k] for k in ['NanoCpus','Memory','MemorySwap','ReadonlyRootfs']}
-   if found and r.returncode==0:
-    parsed=json.loads(found[-1]);lexical=json.loads(found[-1],parse_int=str,parse_float=str);row.update(parsed)
-    corpus=row.pop('corpus',None);row['full_deterministic']=canonical({'result':lexical.get('corpus',{}).get('Result'),'fitness':lexical.get('quality',{}).get('fitness') if lexical.get('quality') else None,'error':parsed.get('error'),'status':parsed['status']})
-    if corpus:append(out/'corpus.jsonl',dict(corpus,RunID=run_id,PairID=pair,Variant=variant,Seed=seed))
-   else:row['status']='OOM' if info['State']['OOMKilled'] else 'INVALID' if '--- FAIL:' in text else 'INFRA_ERROR'
-  except subprocess.TimeoutExpired:row['status']='WATCHDOG_TIMEOUT'
-  finally:
-   found=shell(['docker','inspect',name]);
-   if found.returncode==0:
-    info=json.loads(found.stdout)[0];require(info['Config']['Labels'].get('nesting.9b.scope')==meta['id'],'refuse native cleanup');require(info['Name']=='/'+name,'native ID/name mismatch')
-    require(any(m['Source']==str(binary) and m['Destination']=='/bench' and not m['RW'] for m in info['Mounts']),'binary mount mismatch')
-    require(any(m['Source']==str(out) and m['Destination']=='/artifacts' for m in info['Mounts']),'artifact mount mismatch')
-    guard_protected(out)
-    require(shell(['docker','rm','-f',info['Id']]).returncode==0,'native cleanup failed')
-  append(out/'runs.jsonl',row);print(phase,variant,case,algorithm,seed,row['status'],round(row.get('duration_ms',0),2),flush=True);return row
+  return run_native(out,meta,case,algorithm,seed,variant,phase,pair)
  if x.action=='gate':
   rows=[json.loads(l) for l in (out/'runs.jsonl').read_text().splitlines()];plan=json.loads((out/'pairs.json').read_text());result=paired_gate(rows,[p['pair_id'] for p in plan]);(out/'paired-results.json').write_text(json.dumps(result,indent=2));print('Full deterministic paired gate PASS',len(result));return
  if x.action=='pilot':

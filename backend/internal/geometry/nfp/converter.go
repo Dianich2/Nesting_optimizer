@@ -77,7 +77,8 @@ func toSimpleFeaturesRing(
 		)
 	}
 
-	return geom.NewLineStringXY(coords...)
+	// The sequence retains coords. This slice is private and is never written again.
+	return geom.NewLineString(geom.NewSequence(coords, geom.DimXY))
 }
 
 func toSimpleFeaturesPolygon(

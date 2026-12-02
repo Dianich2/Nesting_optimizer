@@ -2,6 +2,7 @@ package nesting
 
 // Opt-in cold-run diagnostics. No production endpoints, RNG or cache changes.
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -100,12 +101,17 @@ func baselineOptimizer(t *testing.T, a Algorithm, seed int64) (Optimizer, *geome
 	e := simplefeatures.NewEngine()
 	miss := &geometryTrace{delegate: nfp.NewBuilder(e)}
 	calls := &geometryTrace{delegate: nfp.NewCachedBuilder(miss)}
-	ga, err := NewGeneticOptimizer(e, calls, DefaultGeneticConfig())
+	return baselineOptimizerWithBuilder(t, a, seed, e, calls), calls, miss
+}
+
+func baselineOptimizerWithBuilder(t *testing.T, a Algorithm, seed int64, e geometry.Engine, builder geometry.NFPBuilder) Optimizer {
+	t.Helper()
+	ga, err := NewGeneticOptimizer(e, builder, DefaultGeneticConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
 	ga.rng = newBenchmarkRandom(seed)
-	sa, err := NewSimulatedAnnealingOptimizer(e, calls, DefaultAnnealingConfig())
+	sa, err := NewSimulatedAnnealingOptimizer(e, builder, DefaultAnnealingConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +120,7 @@ func baselineOptimizer(t *testing.T, a Algorithm, seed int64) (Optimizer, *geome
 	if err != nil {
 		t.Fatal(err)
 	}
-	return map[Algorithm]Optimizer{BaselineAlgorithm: NewBaselineOptimizer(e), NFPGreedyAlgorithm: NewNFPGreedyOptimizer(e, calls), GeneticAlgorithm: ga, SimulatedAnnealingAlgorithm: sa, HybridAlgorithm: hybrid}[a], calls, miss
+	return map[Algorithm]Optimizer{BaselineAlgorithm: NewBaselineOptimizer(e), NFPGreedyAlgorithm: NewNFPGreedyOptimizer(e, builder), GeneticAlgorithm: ga, SimulatedAnnealingAlgorithm: sa, HybridAlgorithm: hybrid}[a]
 }
 func baselineJSON(t *testing.T, v any) []byte {
 	t.Helper()
@@ -155,7 +161,21 @@ func TestPerformanceBaselineRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := Algorithm(os.Getenv("BASELINE_ALGORITHM"))
-	solver, calls, miss := baselineOptimizer(t, a, seed)
+	var optimizer func() (Optimizer, func() (hits, misses uint64))
+	if os.Getenv("BASELINE_9C") == "1" {
+		optimizer = func() (Optimizer, func() (uint64, uint64)) {
+			return baseline9COptimizer(t, a, seed)
+		}
+	} else {
+		optimizer = func() (Optimizer, func() (uint64, uint64)) {
+			solver, calls, miss := baselineOptimizer(t, a, seed)
+			return solver, func() (uint64, uint64) {
+				misses := miss.calls.Load()
+				return calls.calls.Load() - misses, misses
+			}
+		}
+	}
+	solver, cacheStatistics := optimizer()
 	if solver == nil {
 		t.Fatal("unknown algorithm")
 	}
@@ -166,7 +186,14 @@ func TestPerformanceBaselineRun(t *testing.T) {
 		t.Fatal("require explicit 1..120s diagnostic limit")
 	}
 	statistics := &CandidateStatistics{}
-	ctx, cancel := context.WithTimeout(WithCandidateStatistics(t.Context(), statistics), time.Duration(seconds)*time.Second)
+	native9C := os.Getenv("BASELINE_9C") == "1"
+	baseContext := WithCandidateStatistics(t.Context(), statistics)
+	var observation *benchmarkDecodeObservation
+	if native9C {
+		observation = newBenchmarkDecodeObservation(os.Getenv("BASELINE_9C_TRACK_SEQUENCES") == "1")
+		baseContext = withBenchmarkDecodeObservation(baseContext, observation)
+	}
+	ctx, cancel := context.WithTimeout(baseContext, time.Duration(seconds)*time.Second)
 	defer cancel()
 	// Allocation sampling at 4 KiB only in separate profiled runs.
 	defer runtime.KeepAlive(solver)
@@ -203,22 +230,73 @@ func TestPerformanceBaselineRun(t *testing.T) {
 	if e := syscall.Getrusage(syscall.RUSAGE_SELF, &cpu1); e != nil {
 		t.Fatal(e)
 	}
+	operations := 1
+	if raw := os.Getenv("BASELINE_BLOCK"); native9C && raw != "" {
+		operations, err = strconv.Atoi(raw)
+		if err != nil || operations < 1 || operations > 256 || (operations > 1 && a != BaselineAlgorithm && a != NFPGreedyAlgorithm) {
+			t.Fatal("short-guard blocks require 1..256 fresh baseline or NFP operations")
+		}
+	} else if !native9C && os.Getenv("BASELINE_PROFILE") != "" && (a == BaselineAlgorithm || a == NFPGreedyAlgorithm) {
+		operations = 100
+	}
+	var result Result
+	var runErr error
+	var cacheHits, cacheMisses uint64
+	var setup, optimize time.Duration
+	latencies := make([]float64, 0, operations)
+	var firstJSON []byte
 	start := time.Now()
-	result, runErr := solver.Optimize(ctx, p)
-	if os.Getenv("BASELINE_PROFILE") != "" && (a == BaselineAlgorithm || a == NFPGreedyAlgorithm) {
-		for i := 1; i < 100 && runErr == nil; i++ {
-			solver, calls, miss = baselineOptimizer(t, a, seed)
-			result, runErr = solver.Optimize(ctx, p)
+	for i := 0; i < operations && runErr == nil; i++ {
+		operationContext := ctx
+		operationCancel := func() {}
+		setupStart := time.Now()
+		if i != 0 || (native9C && operations > 1) {
+			solver, cacheStatistics = optimizer()
+		}
+		if native9C {
+			operationContext, operationCancel = context.WithTimeout(baseContext, time.Duration(seconds)*time.Second)
+		}
+		setup += time.Since(setupStart)
+		optimizeStart := time.Now()
+		result, runErr = solver.Optimize(operationContext, p)
+		latency := time.Since(optimizeStart)
+		optimize += latency
+		operationCancel()
+		latencies = append(latencies, float64(latency.Nanoseconds())/1e6)
+		hits, misses := cacheStatistics()
+		if native9C {
+			cacheHits += hits
+			cacheMisses += misses
+		} else {
+			cacheHits, cacheMisses = hits, misses
+		}
+		if native9C && operations > 1 && runErr == nil {
+			data := baselineJSON(t, result)
+			if i == 0 {
+				firstJSON = data
+			} else if !bytes.Equal(firstJSON, data) {
+				t.Fatal("fresh operations in short-guard block produced different results")
+			}
 		}
 	}
 	elapsed := time.Since(start)
+	if native9C && operations == 1 {
+		elapsed = optimize
+	}
 	if e := syscall.Getrusage(syscall.RUSAGE_SELF, &cpu2); e != nil {
 		t.Fatal(e)
 	}
 	runtime.ReadMemStats(&after)
 	live := []metrics.Sample{{Name: "/gc/heap/live:bytes"}}
 	metrics.Read(live)
-	row := map[string]any{"case": os.Getenv("BASELINE_CASE"), "algorithm": a, "seed": seed, "limit_s": seconds, "duration_ms": float64(elapsed.Nanoseconds()) / 1e6, "cpu_ms": float64(cpu2.Utime.Nano()+cpu2.Stime.Nano()-cpu1.Utime.Nano()-cpu1.Stime.Nano()) / 1e6, "total_alloc_bytes": after.TotalAlloc - before.TotalAlloc, "allocs": after.Mallocs - before.Mallocs, "heap_alloc_bytes": after.HeapAlloc, "gc_heap_live_bytes": live[0].Value.Uint64(), "gc_count": after.NumGC - before.NumGC, "gc_pause_ns": after.PauseTotalNs - before.PauseTotalNs, "rss_peak_kib": cpu2.Maxrss, "fixture_ms": fixtureMS, "candidates": statistics.Generated.Load(), "nfp_calls": calls.calls.Load(), "cache_misses": miss.calls.Load(), "cache_hits": calls.calls.Load() - miss.calls.Load(), "status": "COMPLETED", "quality": nil, "validation_ms": nil}
+	row := map[string]any{"case": os.Getenv("BASELINE_CASE"), "algorithm": a, "seed": seed, "limit_s": seconds, "duration_ms": float64(elapsed.Nanoseconds()) / 1e6, "cpu_ms": float64(cpu2.Utime.Nano()+cpu2.Stime.Nano()-cpu1.Utime.Nano()-cpu1.Stime.Nano()) / 1e6, "total_alloc_bytes": after.TotalAlloc - before.TotalAlloc, "allocs": after.Mallocs - before.Mallocs, "heap_alloc_bytes": after.HeapAlloc, "gc_heap_live_bytes": live[0].Value.Uint64(), "gc_count": after.NumGC - before.NumGC, "gc_pause_ns": after.PauseTotalNs - before.PauseTotalNs, "rss_peak_kib": cpu2.Maxrss, "fixture_ms": fixtureMS, "candidates": statistics.Generated.Load(), "nfp_calls": cacheHits + cacheMisses, "cache_misses": cacheMisses, "cache_hits": cacheHits, "status": "COMPLETED", "quality": nil, "validation_ms": nil}
+	if native9C {
+		row["decode_observation"] = observation
+		row["operations"] = operations
+		row["setup_ms"] = float64(setup.Nanoseconds()) / 1e6
+		row["optimize_total_ms"] = float64(optimize.Nanoseconds()) / 1e6
+		row["latencies_ms"] = latencies
+	}
 	if original != sha256.Sum256(baselineJSON(t, p)) {
 		t.Fatal("source mutation on Optimize path")
 	}
