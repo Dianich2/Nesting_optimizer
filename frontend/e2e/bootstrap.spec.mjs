@@ -3,10 +3,48 @@ import { installDiagnostics } from './diagnostics.mjs'
 installDiagnostics(test)
 import { fileURLToPath } from 'node:url'
 import { readFile } from 'node:fs/promises'
+import { session } from './fixtures.mjs'
 
 const radial = fileURLToPath(new URL('./fixtures/radial-pattern.svg', import.meta.url))
 const api = process.env.NESTING_API_TARGET + '/api/v1'
 const poses = (items) => items.map(({ x, y, rotation, geometry }) => ({ x, y, rotation, geometry }))
+
+test('save waits for the selected SVG geometry', async ({ page }) => {
+    const { call } = await session(page, 'svgimport')
+    await page.goto('/library')
+    await page.evaluate(() => {
+        const read = File.prototype.text
+        File.prototype.text = function () {
+            return new Promise((resolve) => {
+                window.finishSVGRead = () => resolve(read.call(this))
+            })
+        }
+    })
+
+    await page.locator('.library-panel')
+        .filter({ has: page.getByRole('heading', { name: 'Лекала', exact: true }) })
+        .getByRole('button', { name: /Добавить/ }).click()
+    const dialog = page.getByRole('dialog')
+    await dialog.getByLabel('Название', { exact: true }).fill('Импортированное лекало')
+    const save = dialog.getByRole('button', { name: 'Создать', exact: true })
+    await expect(save).toBeEnabled()
+    await dialog.locator('input[type=file]').setInputFiles(radial)
+    await page.waitForFunction(() => typeof window.finishSVGRead === 'function')
+
+    await expect(save).toBeDisabled()
+    await dialog.locator('form').evaluate((form) => form.requestSubmit())
+    expect((await call('GET', '/patterns')).items).toHaveLength(0)
+
+    await page.evaluate(() => window.finishSVGRead())
+    await save.click()
+    await expect(dialog).toBeHidden()
+    const { items } = await call('GET', '/patterns')
+    expect(items).toHaveLength(1)
+    const points = items[0].geometry.exterior.points
+    expect(points).toHaveLength(12)
+    expect(Math.max(...points.map(({ x }) => x)) - Math.min(...points.map(({ x }) => x)))
+        .toBeCloseTo(10)
+})
 
 for (const width of [1440, 1366, 768, 700, 390]) {
     for (const theme of ['light', 'dark']) {

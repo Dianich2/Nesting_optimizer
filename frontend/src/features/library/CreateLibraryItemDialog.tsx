@@ -189,6 +189,7 @@ export function CreateLibraryItemDialog({ kind, onClose, onSave, initialItem }: 
         return () => observer.disconnect()
     }, [initialDraft, initialItem, kind])
     const [saving, setSaving] = useState(false)
+    const [importing, setImporting] = useState(false)
     const [error, setError] = useState<string | null>(null)
 
     useEffect(() => {
@@ -547,11 +548,12 @@ export function CreateLibraryItemDialog({ kind, onClose, onSave, initialItem }: 
     }
 
     async function importFile(file: File | undefined) {
-        if (!file) return
+        if (!file || importing || saving) return
         if (file.size > 1024 * 1024) {
             setError('SVG слишком большой. Максимальный размер — 1 МБ.')
             return
         }
+        setImporting(true)
         try {
             const text = await file.text()
             const next = importSVGGeometry(text, allowHoles)
@@ -564,12 +566,14 @@ export function CreateLibraryItemDialog({ kind, onClose, onSave, initialItem }: 
             setError(null)
         } catch (caught) {
             setError(caught instanceof Error ? caught.message : 'Не удалось импортировать SVG.')
+        } finally {
+            setImporting(false)
         }
     }
 
     async function handleSubmit(event: FormEvent<HTMLFormElement>) {
         event.preventDefault()
-        if (saving) return
+        if (saving || importing) return
         const trimmed = name.trim()
         if (!trimmed) {
             setError('Введите название.')
@@ -698,7 +702,7 @@ export function CreateLibraryItemDialog({ kind, onClose, onSave, initialItem }: 
                             <button
                                 type="submit"
                                 className="geometry-primary"
-                                disabled={saving || !name.trim() || !!validationError}
+                                disabled={saving || importing || !name.trim() || !!validationError}
                             >
                                 {saving
                                     ? 'Сохраняем…'
@@ -736,7 +740,7 @@ export function CreateLibraryItemDialog({ kind, onClose, onSave, initialItem }: 
                                 </button>
                                 <button
                                     type="button"
-                                    disabled={saving}
+                                    disabled={saving || importing}
                                     onClick={() => fileRef.current?.click()}
                                 >
                                     Импорт SVG…
@@ -745,6 +749,7 @@ export function CreateLibraryItemDialog({ kind, onClose, onSave, initialItem }: 
                                     ref={fileRef}
                                     type="file"
                                     accept=".svg,image/svg+xml"
+                                    disabled={saving || importing}
                                     hidden
                                     onChange={(event) => {
                                         void importFile(event.target.files?.[0])

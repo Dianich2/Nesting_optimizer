@@ -81,9 +81,9 @@ legacy-ограничения, каскадное удаление и безоп
 
 В `backend` выполните `go test ./...`, `go test -race ./...`, `go vet ./...` и `golangci-lint run ./...`. Для интеграционных тестов задайте `NESTING_TEST_DSN` для отдельной базы с именем `nesting_test`. Тесты создают уникальные схемы, применяют миграции и оставляют схемы для диагностики. Без DSN интеграционные тесты пропускаются. Рабочая БД для этих операций не подходит.
 
-В `frontend` выполните `npm run build` и `npm run lint`. Из корня выполните `node --test --test-isolation=none frontend/tests/*.test.mjs`. Для Playwright запустите отдельный тестовый API на мигрированной тестовой БД с `HTTP_BROWSER_ORIGIN=http://localhost:5178`. Из `frontend` установите Chromium командой `npx playwright install chromium` или задайте `E2E_CHROME` с путём до установленного Chrome. Задайте `NESTING_API_TARGET` с адресом тестового API и выполните `npm run test:e2e`. Браузерный сценарий регистрирует отдельного тестового пользователя и изменяет только его данные.
+В `frontend` выполните `npm run build` и `npm run lint`. Из корня выполните `node --test --test-isolation=none frontend/tests/*.test.mjs`. Полный Playwright suite использует `TestBrowserAcceptanceAPI` на выделенном PostGIS и читает адреса `NESTING_API_TARGET` и `NESTING_E2E_STATS` из его readiness-файла. Прогон через nginx и контейнерный API использует отдельный `playwright.docker.config.mjs`. Команды запуска приведены в [проверках проекта](docs/verification.md) и [документации Docker](docs/docker.md).
 
-См. также [проверки и ручной чек-лист](docs/verification.md).
+Для защиты используйте [сценарий локальной демонстрации](docs/demo_checklist.md). Итоги проверок приведены в [отчёте финальной приёмки](docs/final_acceptance_report.md).
 
 ## Проверки надёжности этапов 5–7
 
