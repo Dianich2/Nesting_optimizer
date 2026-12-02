@@ -18,6 +18,7 @@ import (
 	"time"
 
 	dg "server_nesting_optimizer/internal/domain/geometry"
+	"server_nesting_optimizer/internal/geometry"
 	"server_nesting_optimizer/internal/geometry/nfp"
 	"server_nesting_optimizer/internal/geometry/simplefeatures"
 )
@@ -222,8 +223,8 @@ func TestPerformanceBaselineRun(t *testing.T) {
 		t.Fatal("source mutation on Optimize path")
 	}
 	if runErr != nil {
-		row["status"] = "ERROR"
-		if errors.Is(runErr, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		row["status"] = baseline9BStatus(runErr)
+		if errors.Is(runErr, context.DeadlineExceeded) {
 			row["status"] = "TIMEOUT"
 		}
 		row["error"] = runErr.Error()
@@ -291,5 +292,35 @@ func TestPerformanceBaselineRun(t *testing.T) {
 		row["quality"] = map[string]any{"metrics": result.Metrics, "unplaced": unplaced, "fitness": fitness, "valid": true}
 		row["corpus"] = map[string]any{"Name": os.Getenv("BASELINE_CASE"), "Algorithm": a, "Problem": p, "Result": result, "Formed": formed}
 	}
+	row["run_id"] = os.Getenv("BASELINE_RUN_ID")
+	row["input_hash"] = fmt.Sprintf("%x", original)
+	if corpus, ok := row["corpus"].(map[string]any); ok {
+		corpus["RunID"] = os.Getenv("BASELINE_RUN_ID")
+	}
 	t.Logf("BASELINE_RUN %s", baselineJSON(t, row))
+}
+
+func baseline9BStatus(err error) string {
+	switch {
+	case err == nil:
+		return "COMPLETED"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "TIMEOUT"
+	case errors.Is(err, context.Canceled):
+		return "CANCELLED"
+	case errors.Is(err, geometry.ErrComplexity):
+		return "COMPLEXITY"
+	default:
+		return "ALGORITHM_ERROR"
+	}
+}
+func TestBaseline9BErrorClassification(t *testing.T) {
+	for _, tc := range []struct {
+		err    error
+		status string
+	}{{nil, "COMPLETED"}, {fmt.Errorf("wrapped: %w", context.DeadlineExceeded), "TIMEOUT"}, {context.Canceled, "CANCELLED"}, {geometry.ErrComplexity, "COMPLEXITY"}, {fmt.Errorf("real failure"), "ALGORITHM_ERROR"}} {
+		if got := baseline9BStatus(tc.err); got != tc.status {
+			t.Fatalf("status=%s want=%s", got, tc.status)
+		}
+	}
 }
