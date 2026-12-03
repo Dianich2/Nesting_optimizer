@@ -114,6 +114,85 @@ func TestBackgroundNestingQueueLifecycle(t *testing.T) {
 	f.historyStatuses(t, "completed", "cancelled", "failed")
 }
 
+type backgroundFinishGate struct {
+	usecase.OperationRepository
+	scoped  *postgres.ScopedDB
+	staged  chan []int64
+	release chan struct{}
+}
+
+func (g backgroundFinishGate) Finish(ctx context.Context, surfaceID int64, key, token uuid.UUID, status usecase.OperationStatus) error {
+	if status.Status == "completed" {
+		var ids []int64
+		if err := g.scoped.SelectContext(ctx, &ids, "SELECT id FROM placements WHERE project_surface_id=$1 ORDER BY id", surfaceID); err != nil {
+			return err
+		}
+		g.staged <- ids
+		select {
+		case <-g.release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return g.OperationRepository.Finish(ctx, surfaceID, key, token, status)
+}
+
+func TestBackgroundNestingCancelBeforeCommitRollsBackReplacement(t *testing.T) {
+	f := newNestingFixture(t)
+	var originalID int64
+	err := f.db.Get(&originalID, `INSERT INTO placements (project_surface_id, project_pattern_id, x, y, rotation)
+		VALUES (1, 1, 65, 65, 0) RETURNING id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const snapshot = "SELECT to_jsonb(p)::text FROM placements p WHERE project_surface_id=1"
+	var before string
+	if err := f.db.Get(&before, snapshot); err != nil {
+		t.Fatal(err)
+	}
+	repo := postgres.NewNestingOperationRepository(f.scoped)
+	gate := backgroundFinishGate{repo, f.scoped, make(chan []int64, 1), make(chan struct{})}
+	f.uc.Operations = gate
+	queue := f.uc.EnableBackground(repo, 1, 0, nil)
+	t.Cleanup(queue.Stop)
+	release := sync.OnceFunc(func() { close(gate.release) })
+	defer release()
+
+	key := uuid.New()
+	expectAccepted(t, f, f.input, key)
+	queue.Start()
+	awaitStart(t, f.gate)
+	close(f.gate.release)
+	ctx, stop := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stop()
+	select {
+	case ids := <-gate.staged:
+		if len(ids) != 1 || ids[0] == originalID {
+			t.Fatalf("replacement was not staged: original=%d, staged=%v", originalID, ids)
+		}
+	case <-ctx.Done():
+		t.Fatal("worker did not reach transaction finalization")
+	}
+	var visible string
+	if err := f.db.GetContext(ctx, &visible, snapshot); err != nil || visible != before {
+		t.Fatalf("uncommitted replacement became visible: %v", err)
+	}
+	if ok, err := f.uc.CancelOperation(ctx, 1, 1, 1, key.String()); err != nil || !ok {
+		t.Fatalf("late cancellation: %v / %v", ok, err)
+	}
+	release()
+
+	outcome := waitJob(t, f, key, 1, "failed")
+	if outcome.Phase != "cancelled" || outcome.Result != nil || outcome.Failure == nil || outcome.Failure.Code != apperror.AppCodeCancelled {
+		t.Fatalf("unexpected result after cancellation: %+v", outcome)
+	}
+	if err := f.db.Get(&visible, snapshot); err != nil || visible != before {
+		t.Fatalf("previous placement was changed: %v", err)
+	}
+	f.counts(t, 1, 1)
+	f.historyStatuses(t, "cancelled")
+}
+
 func TestBackgroundNestingOrphanAndShutdown(t *testing.T) {
 	f := newNestingFixture(t)
 	repo := postgres.NewNestingOperationRepository(f.scoped)

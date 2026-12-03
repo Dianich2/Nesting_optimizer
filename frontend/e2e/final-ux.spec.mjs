@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { dataset, session } from './fixtures.mjs'
+import { dataset, rect, session } from './fixtures.mjs'
 
 async function worldPointer(page, canvas, x, y) {
     const client = await canvas.evaluate((svg, point) => {
@@ -167,6 +167,92 @@ test('bulk clear cancellation, atomic Undo and Redo with new IDs', async ({page}
     expect((await call('GET',d.base+'/nesting/history')).items).toHaveLength(0)
 })
 
+test('bulk clear replays across manual additions, movement, rotation and deletion', async ({ page }) => {
+    const { call } = await session(page, 'clearreplay')
+    const d = await dataset(call, 'Clear history replay')
+    const read = async () => (await call('GET', d.base + '/placements')).items
+    await page.goto(d.base + '/nesting')
+    const canvas = page.getByLabel('Рабочая поверхность раскроя')
+    const add = page.getByRole('button', { name: /Добавить на поверхность.*Part 0/ })
+    for (const [index, [x, y]] of [[22, 23], [69, 70]].entries()) {
+        await add.click()
+        const point = await worldPointer(page, canvas, x, y)
+        await page.mouse.click(point.x, point.y)
+        await expect(canvas.getByRole('button', { name: /^Размещение №[1-9]\d*$/ })).toHaveCount(index + 1)
+    }
+    const [a, b] = await read()
+    const select = async (id) => {
+        await canvas.getByRole('button', { name: `Размещение №${id}`, exact: true }).click()
+        await expect(page.getByRole('heading', { name: `Размещение №${id}`, exact: true })).toBeVisible()
+    }
+    const state = ({ id, x, y, rotation }) => ({ id, x, y, rotation })
+    const assertLayout = async (...items) =>
+        expect.poll(async () => (await read()).map(state)).toEqual(items.map(state).sort((a, b) => a.id - b.id))
+    await select(a.id)
+    const movedResponse = page.waitForResponse((response) =>
+        response.request().method() === 'PATCH' && response.url().endsWith(`/placements/${a.id}`))
+    await worldPointer(page, canvas, a.x - 2, a.y - 2)
+    await page.mouse.down()
+    await worldPointer(page, canvas, a.x + 11, a.y - 2)
+    await page.mouse.up()
+    const response = await movedResponse
+    expect(response.status()).toBe(200)
+    const moved = await response.json()
+    expect(moved.x).toBeCloseTo(a.x + 13, 0)
+    await assertLayout(moved, b)
+    await page.getByRole('button', { name: '90°', exact: true }).click()
+    const rotated = { ...moved, rotation: 90 }
+    await assertLayout(rotated, b)
+    await select(b.id)
+    await page.getByRole('button', { name: `Удалить размещение №${b.id}`, exact: true }).click()
+    await page.getByRole('dialog').getByRole('button', { name: 'Удалить', exact: true }).click()
+    await assertLayout(rotated)
+    await select(a.id)
+    await page.getByRole('button', { name: 'Очистить раскладку', exact: true }).click()
+    await page.getByRole('dialog').getByRole('button', { name: 'Очистить', exact: true }).click()
+    await assertLayout()
+
+    await page.getByText('Ещё', { exact: true }).click()
+    const undo = page.getByRole('button', { name: 'Отменить действие', exact: true })
+    const redo = page.getByRole('button', { name: 'Повторить действие', exact: true })
+    async function replay(button, count) {
+        await button.click()
+        await expect.poll(async () => (await read()).length).toBe(count)
+        return read()
+    }
+    const [newA] = await replay(undo, 1)
+    expect(newA.id).not.toBe(a.id)
+    await expect(page.getByRole('heading', { name: `Размещение №${newA.id}`, exact: true })).toBeVisible()
+    await assertLayout({ ...rotated, id: newA.id })
+    const [, newB] = await replay(undo, 2)
+    expect(newB.id).not.toBe(b.id)
+    await assertLayout({ ...rotated, id: newA.id }, { ...b, id: newB.id })
+    await undo.click()
+    await assertLayout({ ...moved, id: newA.id }, { ...b, id: newB.id })
+    await undo.click()
+    await assertLayout({ ...a, id: newA.id }, { ...b, id: newB.id })
+    await replay(undo, 1)
+    await assertLayout({ ...a, id: newA.id })
+    await replay(undo, 0)
+
+    const restoredIDs = [newA.id, newB.id]
+    const [redoneA] = await replay(redo, 1)
+    const [, redoneB] = await replay(redo, 2)
+    expect([redoneA.id, redoneB.id].some((id) => restoredIDs.includes(id))).toBe(false)
+    await assertLayout({ ...a, id: redoneA.id }, { ...b, id: redoneB.id })
+    await redo.click()
+    await assertLayout({ ...moved, id: redoneA.id }, { ...b, id: redoneB.id })
+    await redo.click()
+    await assertLayout({ ...rotated, id: redoneA.id }, { ...b, id: redoneB.id })
+    await replay(redo, 1)
+    await assertLayout({ ...rotated, id: redoneA.id })
+    await replay(redo, 0)
+    const [again] = await replay(undo, 1)
+    expect(again.id).not.toBe(redoneA.id)
+    await assertLayout({ ...rotated, id: again.id })
+    await replay(redo, 0)
+})
+
 test('a canvas selection reveals its hidden placement and quantity drafts survive pages', async ({page}) => {
     const { call }=await session(page,'grouppage')
     const rect=(width,height)=>({exterior:{points:[{x:0,y:0},{x:width,y:0},{x:width,y:height},{x:0,y:height}]},holes:[]})
@@ -245,4 +331,72 @@ test('large collections render only the current page up to 1000 projects',async(
     }
     await info.attach('large-collections.json',{body:JSON.stringify(measurements),contentType:'application/json'})
     console.log('UX_LIST '+JSON.stringify(measurements))
+})
+
+test('1000 surfaces, patterns and placements support selecting items outside the visible pages', async ({ page }) => {
+    test.setTimeout(60_000)
+    const { call } = await session(page, 'largelayout')
+    const d = await dataset(call, 'Large layout', [rect(10, 10)], rect(1000, 1000))
+    const seed = await page.request.get(`${process.env.NESTING_E2E_STATS}?seed_large_layout=${d.surface.id}`)
+    expect(seed.status()).toBe(204)
+
+    await page.goto('/library')
+    for (const [title, name] of [['Поверхности', 'Review sheet 0001'], ['Лекала', 'Review part 0001']]) {
+        const panel = page.locator('.library-panel').filter({ has: page.getByRole('heading', { name: title, exact: true }) })
+        const pager = panel.getByRole('navigation', { name: `Страницы: ${title}` })
+        await expect(pager.getByText('1–20 из 1000', { exact: true })).toBeVisible()
+        await expect(panel.locator('.library-item')).toHaveCount(20)
+        const hidden = panel.locator('.library-item').filter({ hasText: name })
+        await expect(hidden).toHaveCount(0)
+        await panel.getByLabel(`Поиск: ${title}`).fill(name)
+        await expect(hidden).toHaveCount(1)
+        await hidden.getByRole('button', { name: /Предпросмотр/ }).click()
+        await expect(page.getByRole('dialog', { name })).toBeVisible()
+        await page.keyboard.press('Escape')
+    }
+
+    const { items } = await call('GET', d.base + '/placements')
+    expect(items).toHaveLength(1000)
+    const target = items.at(-1)
+    await page.goto(d.base + '/nesting')
+    const patterns = page.getByRole('complementary', { name: 'Лекала проекта' })
+    const patternPager = patterns.getByRole('navigation', { name: 'Страницы лекал проекта' })
+    await expect(patternPager.getByText('1–10 из 1000', { exact: true })).toBeVisible()
+    await expect(patterns.locator('.nesting-pattern')).toHaveCount(10)
+    const patternAction = patterns.getByRole('button', { name: /Добавить на поверхность.*Review part 0001/ })
+    await expect(patternAction).toHaveCount(0)
+    await patterns.getByLabel('Поиск лекал проекта').fill('Review part 0001')
+    await patternAction.click()
+    await expect(patternAction).toHaveAttribute('aria-pressed', 'true')
+
+    const canvas = page.getByLabel('Рабочая поверхность раскроя')
+    await expect(canvas.getByRole('button', { name: /Размещение №/ })).toHaveCount(1000)
+    const groups = patterns.getByRole('navigation', { name: 'Группы размещений' })
+    await expect(groups.getByLabel('Текущая страница')).toHaveText('1 / 2')
+    const row = patterns.getByRole('button', { name: `№${target.id} · лекало №${target.project_pattern_id}`, exact: true })
+    await expect(row).toHaveCount(0)
+    const shape = canvas.getByRole('button', { name: `Размещение №${target.id}`, exact: true })
+    await shape.focus()
+    await page.keyboard.press('Enter')
+    await expect(row).toHaveAttribute('aria-pressed', 'true')
+    await expect(groups.getByLabel('Текущая страница')).toHaveText('2 / 2')
+    const placements = patterns.getByRole('navigation', { name: `Размещения лекала №${target.project_pattern_id}` })
+    await expect(placements.getByLabel('Текущая страница')).toHaveText('5 / 5')
+    await patterns.getByLabel('Поиск размещений').fill('#' + items[0].id)
+    await expect(row).toHaveCount(0)
+    await patterns.getByRole('button', { name: 'Показать выбранное', exact: true }).click()
+    await expect(row).toHaveAttribute('aria-pressed', 'true')
+
+    await page.getByRole('button', { name: 'Поверхность', exact: true }).click()
+    const picker = page.getByRole('dialog', { name: 'Выбор поверхности' })
+    await expect(picker.getByText('1–20 из 1000', { exact: true })).toBeVisible()
+    await expect(picker.getByRole('listitem')).toHaveCount(20)
+    const targetSheet = picker.getByRole('listitem').filter({ hasText: 'Review sheet 0001' })
+    await expect(targetSheet).toHaveCount(0)
+    await picker.getByLabel('Поиск поверхности').fill('Review sheet 0001')
+    await targetSheet.getByRole('button', { name: /Открыть поверхность №/ }).click()
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText(/Review sheet 0001/)
+    await expect(canvas).toBeVisible()
+    await expect(canvas.getByRole('button', { name: /Размещение №/ })).toHaveCount(0)
+    expect((await call('GET', d.base + '/placements')).items).toHaveLength(1000)
 })

@@ -1,9 +1,30 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { historyStatuses, historyNumber, historyDate, historyElapsed, historyFailure, historyQueue, pollHistory } from '../src/features/nesting/history.ts'
+import { compareRunFitness, historyStatuses, historyNumber, historyDate, historyElapsed, historyFailure, historyQueue, pollHistory } from '../src/features/nesting/history.ts'
 
 const page = status => ({ items: [{ status }], has_next: false })
 const flush = async () => { for (let i=0;i<12;i++) await Promise.resolve() }
+
+test('history fitness uses the backend metric order and inclusive relative tolerance', () => {
+    const zero = { unplacedCount: 0, placedArea: 0, usedArea: 0, usedHeight: 0 }
+    for (const [metric, direction] of [['placedArea', -1], ['usedArea', 1], ['usedHeight', 1]]) {
+        for (const equal of [0, 0.999e-9, 1e-9]) {
+            assert.equal(compareRunFitness({ ...zero, [metric]: equal }, zero), 0)
+        }
+        const justOutside = { ...zero, [metric]: 1.001e-9 }
+        assert.equal(Math.sign(compareRunFitness(justOutside, zero)), direction)
+        assert.equal(Math.sign(compareRunFitness(zero, justOutside)), -direction)
+        const large = { ...zero, [metric]: 1e6 }
+        assert.equal(compareRunFitness({ ...large, [metric]: 1e6 + 0.0009 }, large), 0)
+        assert.equal(Math.sign(compareRunFitness({ ...large, [metric]: 1e6 + 0.0011 }, large)), direction)
+    }
+    assert.ok(compareRunFitness({ ...zero, unplacedCount: 1, placedArea: 1e6 }, zero) > 0)
+    assert.ok(compareRunFitness({ ...zero, placedArea: 2e-9, usedArea: 5 }, zero) < 0)
+    assert.ok(compareRunFitness({ ...zero, placedArea: 1e-9, usedArea: 2e-9, usedHeight: 0 },
+        { ...zero, usedHeight: 5 }) > 0)
+    assert.ok(compareRunFitness({ ...zero, usedArea: 1e-9, usedHeight: 2e-9 }, zero) > 0)
+})
+
 function clock() {
     const tasks = new Map(); let id=0
     return { tasks, set(fn,ms) { tasks.set(++id,{fn,ms});return id }, clear(key) { tasks.delete(key) }, tick() { const [id,t] = tasks.entries().next().value;tasks.delete(id);t.fn() } }

@@ -142,6 +142,20 @@ func TestBrowserAcceptanceAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	stats := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if raw := r.URL.Query().Get("seed_large_layout"); raw != "" {
+			id, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil || id <= 0 {
+				http.Error(w, "invalid large layout fixture", 400)
+				return
+			}
+			if err := seedBrowserLargeLayout(r.Context(), db, id); err != nil {
+				t.Logf("large layout fixture: %v", err)
+				http.Error(w, "large layout fixture failed", 500)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		if count := r.URL.Query().Get("seed_project_count"); count != "" {
 			n, err := strconv.Atoi(count)
 			owner, idErr := strconv.ParseInt(r.URL.Query().Get("owner_id"), 10, 64)

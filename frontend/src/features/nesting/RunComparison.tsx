@@ -1,11 +1,13 @@
-import { historyElapsed, historyNumber } from './history'
+import { compareRunFitness, historyDimensions, historyElapsed, historyNumber } from './history'
 import type { HistoryRun } from './history'
 
-function compareQuality(a: HistoryRun, b: HistoryRun) {
-    return (a.requested_count - a.placed_count!) - (b.requested_count - b.placed_count!)
-        || b.placed_area! - a.placed_area!
-        || a.quality!.used_area - b.quality!.used_area
-        || a.quality!.used_height - b.quality!.used_height
+function fitness(run: HistoryRun) {
+    return {
+        unplacedCount: run.requested_count - run.placed_count!,
+        placedArea: run.placed_area!,
+        usedArea: run.quality!.used_area,
+        usedHeight: run.quality!.used_height,
+    }
 }
 
 export function RunComparison({ runs, labels, onRemove }: {
@@ -18,7 +20,9 @@ export function RunComparison({ runs, labels, onRemove }: {
         run.placed_count == null || run.placed_area == null)
     const comparable = runs.length > 1 && !incomplete &&
         runs.every((run) => run.quality?.comparison_fingerprint === runs[0].quality?.comparison_fingerprint)
-    const best = comparable ? [...runs].sort(compareQuality)[0] : null
+    // Relative tolerances do not define a strict ordering for sorting.
+    const best = comparable ? runs.map(fitness).reduce((best, candidate) =>
+        compareRunFitness(candidate, best) < 0 ? candidate : best) : null
     const shortest = comparable ? Math.min(...runs.flatMap(({ duration_ms }) => duration_ms === null ? [] : [duration_ms])) : Infinity
     return (
         <section aria-label="Сравнение запусков">
@@ -41,8 +45,8 @@ export function RunComparison({ runs, labels, onRemove }: {
                                 <td>{run.requested_count} / {historyNumber(run.placed_count)} / {run.placed_count === null ? '—' : run.requested_count - run.placed_count}</td>
                                 <td>{historyNumber(run.placed_area)}</td>
                                 <td>{historyNumber(run.utilization, 100, '%')}</td>
-                                <td>{quality ? `${historyNumber(quality.used_width)} × ${historyNumber(quality.used_height)}` : '—'}</td>
-                                <td>{historyNumber(quality?.used_area)}{best && !compareQuality(run, best) && <strong> · Лучший результат по Fitness</strong>}</td>
+                                <td>{historyDimensions(quality)}</td>
+                                <td>{historyNumber(quality?.used_area)}{best && compareRunFitness(fitness(run), best) === 0 && <strong> · Лучший результат по Fitness</strong>}</td>
                                 <td>{historyNumber(quality?.packing_density, 100, '%')}</td>
                                 <td>{historyNumber(run.duration_ms, 0.001, ' с')}{run.duration_ms === shortest && <strong> · Минимум</strong>}</td>
                                 <td>{historyElapsed(run)}</td>

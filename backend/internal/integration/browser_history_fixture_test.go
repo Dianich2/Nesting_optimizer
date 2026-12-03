@@ -33,6 +33,41 @@ func browserHistoryFixture(ctx context.Context, db *sqlx.DB, r *http.Request) (m
 	if e != nil {
 		return nil, e
 	}
+	if r.URL.Query().Get("history_fixture") == "columns" {
+		result, err := db.ExecContext(ctx, `
+			INSERT INTO nesting_runs (
+				project_surface_id, algorithm, keep_existing, status, requested_count,
+				placed_count, surface_area, placed_area, utilization, duration_ms, quality,
+				operation_key, started_at, finished_at, parameters, error_code, error_message
+			)
+			SELECT $1, 'baseline', count = 2, state, count,
+				CASE WHEN state = 'completed' THEN placed END,
+				CASE WHEN state = 'completed' THEN 10000 END,
+				CASE count WHEN 1 THEN 80 WHEN 2 THEN 50 WHEN 3 THEN 0 END,
+				CASE count WHEN 1 THEN 0.008 WHEN 2 THEN 0.005 WHEN 3 THEN 0 END,
+				CASE count WHEN 1 THEN 1250 WHEN 2 THEN 500 WHEN 3 THEN 0 END,
+				quality::jsonb,
+				CASE WHEN count <> 2 THEN gen_random_uuid() END,
+				CASE WHEN count <> 2 THEN now() END,
+				CASE WHEN state NOT IN ('queued', 'running') AND count <> 2 THEN now() + interval '2 seconds' END,
+				CASE WHEN count <> 2 THEN '{}'::jsonb END,
+				CASE state WHEN 'cancelled' THEN 'nesting_cancelled' WHEN 'failed' THEN 'internal_error' END,
+				CASE WHEN state IN ('cancelled', 'failed') THEN 'fixture error' END
+			FROM (VALUES
+				(1, 'completed', 1, '{"used_width":10,"used_height":8,"used_area":80,"packing_density":1,"comparison_fingerprint":"fixture"}'),
+				(2, 'completed', 1, NULL),
+				(3, 'completed', 0, '{"used_width":0,"used_height":0,"used_area":0,"packing_density":0,"comparison_fingerprint":"fixture"}'),
+				(4, 'queued', NULL, NULL),
+				(5, 'running', NULL, NULL),
+				(6, 'cancelled', NULL, NULL),
+				(7, 'failed', NULL, NULL)
+			) AS fixture(count, state, placed, quality)`, id)
+		if err != nil {
+			return nil, err
+		}
+		rows, err := result.RowsAffected()
+		return map[string]any{"rows": rows}, err
+	}
 	repo := postgres.NewNestingOperationRepository(db)
 	if r.URL.Query().Get("history_fixture") == "compact" {
 		key, e := uuid.Parse(r.URL.Query().Get("key"))

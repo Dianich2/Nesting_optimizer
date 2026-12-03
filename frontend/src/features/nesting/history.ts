@@ -38,6 +38,30 @@ export function historyNumber(value: number | null | undefined, scale = 1, suffi
         ? (value * scale).toLocaleString('ru-RU', { maximumFractionDigits: 3 }) + suffix
         : '—'
 }
+export function historyDimensions(quality: HistoryRun['quality']) {
+    if (!quality || !Number.isFinite(quality.used_width) || !Number.isFinite(quality.used_height)) return '—'
+    return `${historyNumber(quality.used_width)} × ${historyNumber(quality.used_height)}`
+}
+
+interface RunFitness {
+    unplacedCount: number
+    placedArea: number
+    usedArea: number
+    usedHeight: number
+}
+
+function compareMetric(a: number, b: number) {
+    // Matches floatsEqual and config.Epsilon in the optimizer.
+    return Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a), Math.abs(b)) ? 0 : a - b
+}
+
+export function compareRunFitness(a: RunFitness, b: RunFitness) {
+    return a.unplacedCount - b.unplacedCount
+        || compareMetric(b.placedArea, a.placedArea)
+        || compareMetric(a.usedArea, b.usedArea)
+        || compareMetric(a.usedHeight, b.usedHeight)
+}
+
 export function historyDate(value: string | null | undefined) {
     return value && Number.isFinite(Date.parse(value))
         ? new Date(value).toLocaleString('ru-RU')

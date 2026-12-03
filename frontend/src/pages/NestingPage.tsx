@@ -148,6 +148,7 @@ function Workspace({
     const [backgroundEnabled, setBackgroundEnabled] = useState(false)
     const [job, setJob] = useState<{ key: string; details: NestingOperationStatus; cancelling: boolean } | null>(null)
     const jobKey = job?.key
+    const loadingWorkspace = activity.kind === 'loading'
     const busy = activity.kind !== 'idle' || !!job
     const execution = job ?? ('key' in activity ? activity : null)
     const cancelling = execution?.cancelling ?? false
@@ -575,7 +576,9 @@ function Workspace({
         return false
     })
     useEffect(() => {
-        if (!jobKey) return
+        // The initial layout read can hold a snapshot from before the job committed.
+        // Let it settle before terminal polling fetches and publishes the saved layout.
+        if (!jobKey || loadingWorkspace) return
         const controller = new AbortController()
         let timer: ReturnType<typeof setTimeout>
         let delay = 400
@@ -611,7 +614,7 @@ function Workspace({
             controller.abort()
             clearTimeout(timer)
         }
-    }, [authorizedRequest, base, jobKey])
+    }, [authorizedRequest, base, jobKey, loadingWorkspace])
 
     function finishSavedOutcome(outcome: SaveOutcome, clear: () => void, current?: PendingNesting) {
         setHistoryRevision(value => value + 1)

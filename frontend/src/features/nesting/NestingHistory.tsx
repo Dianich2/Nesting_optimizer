@@ -6,6 +6,7 @@ import {
     historyQueue,
     pollHistory,
     historyNumber,
+    historyDimensions,
     historyDate,
     historyElapsed,
     historyFailure,
@@ -130,6 +131,9 @@ export function NestingHistory({
                                                     {historyNumber(run.requested_count)}
                                                 </td>
                                                 <td>{historyNumber(run.utilization, 100, '%')}</td>
+                                                <td>{historyDimensions(run.quality)}</td>
+                                                <td>{historyNumber(run.quality?.used_area)}</td>
+                                                <td>{historyNumber(run.quality?.packing_density, 100, '%')}</td>
                                                 <td>
                                                     {historyNumber(run.duration_ms, 0.001, ' с')}
                                                 </td>

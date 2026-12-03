@@ -1,6 +1,45 @@
 import { test, expect } from '@playwright/test'
 import { session, dataset, rect, sqlStats } from './fixtures.mjs'
 
+test('history cells stay aligned for stored quality, legacy rows, zeroes and unfinished runs', async ({ page }) => {
+    const { call } = await session(page, 'historycolumns')
+    const d = await dataset(call, 'History columns')
+    const fixture = await page.request.get(
+        `${process.env.NESTING_E2E_STATS}?history_fixture=columns&surface_id=${d.surface.id}`,
+    )
+    expect(fixture.status()).toBe(200)
+    expect(await fixture.json()).toEqual({ rows: 7 })
+    const { items } = await call('GET', d.base + '/nesting/history')
+    await page.goto(d.base + '/nesting')
+    await page.getByRole('button', { name: 'История', exact: true }).click()
+    const history = page.getByRole('region', { name: 'История запусков' })
+    await expect(history.getByRole('columnheader')).toHaveText([
+        'Сравнение', 'Запуск', 'Дата', 'Алгоритм', 'Статус', 'Размещено / запрошено',
+        'Использование', 'Габариты', 'Площадь габарита', 'Плотность', 'Время вычисления',
+        'Полная длительность', 'Режим',
+    ])
+    await expect(history.locator('tbody tr')).toHaveCount(7)
+    const expected = [
+        ['Успешно', '1 / 1', '0,8%', '10 × 8', '80', '100%', '1,25 с', '2 с', 'Замена'],
+        ['Успешно', '1 / 2', '0,5%', '—', '—', '—', '0,5 с', '—', 'Сохранение'],
+        ['Успешно', '0 / 3', '0%', '0 × 0', '0', '0%', '0 с', '2 с', 'Замена'],
+        ['В очереди', '— / 4', '—', '—', '—', '—', '—', '—', 'Замена'],
+        ['Выполняется', '— / 5', '—', '—', '—', '—', '—', '—', 'Замена'],
+        ['Отменено', '— / 6', '—', '—', '—', '—', '—', '2 с', 'Замена'],
+        ['Ошибка', '— / 7', '—', '—', '—', '—', '—', '2 с', 'Замена'],
+    ]
+    for (const [index, [status, ...metrics]] of expected.entries()) {
+        const run = items.find((item) => item.requested_count === index + 1)
+        const row = history.getByRole('row').filter({
+            has: page.getByRole('cell', { name: `№${run.id}`, exact: true }),
+        })
+        const cells = row.getByRole('cell')
+        await expect(cells).toHaveCount(13)
+        await expect(cells.nth(4).locator('.nesting-run-status')).toHaveText(status)
+        expect((await cells.allTextContents()).slice(5).map((text) => text.trim())).toEqual(metrics)
+    }
+})
+
 for (const width of [1440, 390])
     for (const theme of ['light', 'dark']) {
         test(`history lifecycle ${width} ${theme}`, async ({ page }, info) => {
