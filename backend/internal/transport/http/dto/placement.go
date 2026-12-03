@@ -34,7 +34,8 @@ type GetPlacementByIDResponse struct {
 }
 
 type ListPlacementsResponse struct {
-	Items []ListPlacementsItemResponse `json:"items"`
+	LayoutVersion string                       `json:"layout_version"`
+	Items         []ListPlacementsItemResponse `json:"items"`
 }
 
 type ListPlacementsItemResponse struct {
@@ -65,4 +66,13 @@ type UpdatePlacementResponse struct {
 	Geometry         PolygonGeometry `json:"geometry"`
 	CreatedAt        time.Time       `json:"created_at"`
 	UpdatedAt        time.Time       `json:"updated_at"`
+}
+
+type RestorePlacementItem struct {
+	CreatePlacementRequest
+	PatternVersion time.Time `json:"pattern_version"`
+}
+
+type RestoreLayoutRequest struct {
+	Items []RestorePlacementItem `json:"items"`
 }

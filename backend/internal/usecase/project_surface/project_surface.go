@@ -3,6 +3,7 @@ package projectsurface
 import (
 	"server_nesting_optimizer/internal/domain/geometry"
 	domainprojectsurface "server_nesting_optimizer/internal/domain/project_surface"
+	"server_nesting_optimizer/internal/usecase/listquery"
 	"time"
 )
 
@@ -40,6 +41,7 @@ type GetProjectSurfaceByIDOutput struct {
 }
 
 type ListProjectSurfacesInput struct {
+	Query     listquery.Options
 	UserID    int64
 	ProjectID int64
 	Page      int

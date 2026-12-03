@@ -3,6 +3,7 @@ package surface
 import (
 	domaingeometry "server_nesting_optimizer/internal/domain/geometry"
 	domainsurface "server_nesting_optimizer/internal/domain/surface"
+	"server_nesting_optimizer/internal/usecase/listquery"
 	"time"
 )
 
@@ -34,6 +35,7 @@ type GetSurfaceByIDOutput struct {
 }
 
 type ListSurfacesInput struct {
+	Query    listquery.Options
 	UserID   int64
 	Page     int
 	PageSize int

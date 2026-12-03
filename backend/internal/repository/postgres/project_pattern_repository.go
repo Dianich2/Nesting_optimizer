@@ -8,6 +8,7 @@ import (
 	domaingeometry "server_nesting_optimizer/internal/domain/geometry"
 	domainprojectpattern "server_nesting_optimizer/internal/domain/project_pattern"
 	"server_nesting_optimizer/internal/geometry"
+	"server_nesting_optimizer/internal/usecase/listquery"
 	nestingusecase "server_nesting_optimizer/internal/usecase/nesting"
 	projectpatternusecase "server_nesting_optimizer/internal/usecase/project_pattern"
 	"time"
@@ -144,6 +145,7 @@ func (r *ProjectPatternRepository) ListByProjectID(
 	projectID int64,
 	limit int,
 	offset int,
+	query listquery.Options,
 ) (projectpatternusecase.ProjectPatternListResult, error) {
 	rows := make([]ProjectPatternListRow, 0)
 
@@ -155,6 +157,8 @@ func (r *ProjectPatternRepository) ListByProjectID(
 		userID,
 		limit,
 		offset,
+		query.Search,
+		query.ID,
 	); err != nil {
 		return projectpatternusecase.ProjectPatternListResult{}, fmt.Errorf(
 			"list project patterns by project id: %w",

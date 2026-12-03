@@ -806,9 +806,8 @@ test('saved project copies, manual edits, automatic run recovery and exports', a
     expect(exported).toContain('fill-rule="evenodd"')
     expect(exported.match(/<path /g)).toHaveLength(5)
 
-    await page
-        .getByRole('combobox', { name: 'Поверхность', exact: true })
-        .selectOption(urls[1].split('/').at(-2))
+    await page.getByRole('button', { name: 'Поверхность', exact: true }).click()
+    await page.getByRole('button', { name: `Открыть поверхность №${urls[1].split('/').at(-2)}`, exact: true }).click()
     await expect(placement).toHaveCount(0)
     await page.goto(urls[0])
     await expect(placement).toHaveCount(4)

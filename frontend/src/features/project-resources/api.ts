@@ -1,3 +1,4 @@
+import { collectionParams } from '../../shared/collections/query'
 import type { AuthContextValue } from '../auth/AuthContext'
 
 import type { PaginatedResponse, ProjectPattern, ProjectSurface } from './types'
@@ -9,14 +10,13 @@ export function listProjectSurfaces(
     projectId: number,
     page = 1,
     pageSize = 20,
+    search = '',
+    signal?: AbortSignal,
 ): Promise<PaginatedResponse<ProjectSurface>> {
-    const params = new URLSearchParams({
-        page: String(page),
-        page_size: String(pageSize),
-    })
+    const params = collectionParams(page, pageSize, search)
 
     return request<PaginatedResponse<ProjectSurface>>(
-        `/projects/${projectId}/surfaces?${params.toString()}`,
+        `/projects/${projectId}/surfaces?${params.toString()}`, { signal },
     )
 }
 
@@ -25,14 +25,13 @@ export function listProjectPatterns(
     projectId: number,
     page = 1,
     pageSize = 20,
+    search = '',
+    signal?: AbortSignal,
 ): Promise<PaginatedResponse<ProjectPattern>> {
-    const params = new URLSearchParams({
-        page: String(page),
-        page_size: String(pageSize),
-    })
+    const params = collectionParams(page, pageSize, search)
 
     return request<PaginatedResponse<ProjectPattern>>(
-        `/projects/${projectId}/patterns?${params.toString()}`,
+        `/projects/${projectId}/patterns?${params.toString()}`, { signal },
     )
 }
 

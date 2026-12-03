@@ -58,7 +58,8 @@ type ListPlacementsInput struct {
 }
 
 type ListPlacementsOutput struct {
-	Items []ListPlacementsItem
+	LayoutVersion string
+	Items         []ListPlacementsItem
 }
 
 type ListPlacementsItem struct {

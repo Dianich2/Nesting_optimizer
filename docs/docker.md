@@ -127,8 +127,9 @@ unhealthy; worker повторяет проходы и readiness восстан�
 nginx сохраняет SPA fallback и путь /api/v1; ошибки API не подменяются SPA HTML.
 Без авторизации неизвестный защищённый API может вернуть прежний401, с валидной
 авторизацией404. Cookies, Origin/CSRF, refresh/logout проходят через same-origin.
-Proxy read/send timeout140s покрывает120s расчёта и130s ожидания клиента;
-proxy_next_upstream off запрещает автоматические повторы POST. Docker DNS resolver
+Proxy read/send timeout140s ограничивает HTTP-транспорт. Оптимизация идёт в
+Go Backend после подтверждения HTTP 202 и не зависит от соединения с nginx.
+`proxy_next_upstream off` запрещает автоматические повторы POST. Docker DNS resolver
 позволяет пережить пересоздание API. Штатный Vite proxy остаётся без изменений.
 
 Compose задаёт API2CPU/1GiB, frontend0.5CPU/128MiB, PostgreSQL1CPU/512MiB;

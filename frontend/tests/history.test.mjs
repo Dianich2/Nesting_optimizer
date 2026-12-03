@@ -8,21 +8,21 @@ function clock() {
     const tasks = new Map(); let id=0
     return { tasks, set(fn,ms) { tasks.set(++id,{fn,ms});return id }, clear(key) { tasks.delete(key) }, tick() { const [id,t] = tasks.entries().next().value;tasks.delete(id);t.fn() } }
 }
-test('all five statuses, NULL, zero, historical/invalid dates, duration and safe errors', () => {
-    assert.deepEqual(Object.values(historyStatuses), ['Выполняется','Успешно','Отменено','Таймаут','Ошибка'])
+test('all six statuses, NULL, zero, historical/invalid dates, duration and safe errors', () => {
+    assert.deepEqual(Object.values(historyStatuses), ['В очереди','Выполняется','Успешно','Отменено','Таймаут','Ошибка'])
     for (const n of [null,undefined,NaN,Infinity]) assert.equal(historyNumber(n,100,'%'),'—')
     assert.equal(historyNumber(0,100,'%'),'0%'); assert.equal(historyNumber(0),'0')
     for (const date of [null,undefined,'invalid']) assert.equal(historyDate(date),'—')
     assert.equal(historyElapsed({started_at:null,finished_at:null}),'—')
     assert.equal(historyElapsed({started_at:'2026-11-30T10:00:00Z',finished_at:'2026-11-30T10:00:02Z'}),'2 с')
     assert.equal(historyElapsed({started_at:'bad',finished_at:'bad'}),'—')
-    for (const [status,code,word] of [['cancelled','nesting_cancelled','отменён'],['timeout','nesting_timeout','120'],['failed','nesting_overloaded','заняты']]) assert.match(historyFailure({status,error_code:code}),new RegExp(word))
+    for (const [status,code,word] of [['cancelled','nesting_cancelled','отменён'],['timeout','nesting_timeout','прежней версии'],['failed','nesting_overloaded','заняты']]) assert.match(historyFailure({status,error_code:code}),new RegExp(word))
     assert.equal(historyFailure({status:'completed'}),'')
     assert(!historyFailure({status:'failed',error_code:'SELECT secret'}).includes('SELECT'))
 })
 test('running polling stops at terminal and releases timers on unmount', async () => {
     const c=clock(),seen=[];let calls=0
-    const stop=pollHistory(async()=>page(++calls===1?'running':'completed'),x=>seen.push(x),()=>assert.fail(),historyQueue(),c.set,c.clear)
+    const stop=pollHistory(async()=>page(++calls===1?'queued':'completed'),x=>seen.push(x),()=>assert.fail(),historyQueue(),c.set,c.clear)
     await flush();assert.equal(calls,1);assert.equal(c.tasks.size,1);assert.equal([...c.tasks.values()][0].ms,2000)
     c.tick();await flush();assert.equal(calls,2);assert.equal(c.tasks.size,0);assert.equal(seen.length,2);stop()
     const end=pollHistory(async()=>page('running'),()=>{},()=>{},historyQueue(),c.set,c.clear)

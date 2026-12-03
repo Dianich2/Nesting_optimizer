@@ -4,6 +4,7 @@ import (
 	"server_nesting_optimizer/internal/transport/http/dto"
 	httperror "server_nesting_optimizer/internal/transport/http/errors"
 	"server_nesting_optimizer/internal/transport/http/mapper"
+	"server_nesting_optimizer/internal/usecase/listquery"
 	projectusecase "server_nesting_optimizer/internal/usecase/project"
 
 	"github.com/gofiber/fiber/v3"
@@ -130,6 +131,8 @@ func (h *ProjectHandler) GetByID(c fiber.Ctx) error {
 // @Produce json
 // @Param page query int false "Page" default(1)
 // @Param page_size query int false "Page Size" default(20)
+// @Param q query string false "Name substring or exact ID" maxlength(200)
+// @Param sort query string false "Project order" Enums(name,-name,created_at,-created_at)
 // @Success 200 {object} dto.ListProjectsResponse
 // @Failure 400 {object} httperror.ErrorResponse
 // @Failure 401 {object} httperror.ErrorResponse
@@ -148,11 +151,18 @@ func (h *ProjectHandler) ListProjects(c fiber.Ctx) error {
 		return err
 	}
 
+	query, err := listquery.Parse(c.Query("q"), c.Query("sort"))
+	if err != nil {
+		return httperror.Handle(c, err)
+	}
+
 	inputListProjectsUseCase := mapper.ToListProjectsInput(
 		userID,
 		page,
 		pageSize,
 	)
+
+	inputListProjectsUseCase.Query = query
 
 	outputListProjectsUseCase, err := h.listProjectsUseCase.Execute(
 		c.Context(),

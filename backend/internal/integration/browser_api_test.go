@@ -36,6 +36,19 @@ func (o browserMeasuredOptimizer) Optimize(ctx context.Context, p opt.Problem) (
 	return o.Optimizer.Optimize(ctx, p)
 }
 
+type delayedBrowserOptimizer struct{ opt.Optimizer }
+
+func (o delayedBrowserOptimizer) Optimize(ctx context.Context, p opt.Problem) (opt.Result, error) {
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return opt.Result{}, ctx.Err()
+	case <-timer.C:
+		return o.Optimizer.Optimize(ctx, p)
+	}
+}
+
 // Test-only executable server. No config.Load/.env, fake auth or production
 // diagnostics endpoints. Each factory uses production defaults and a fresh cache.
 func TestBrowserAcceptanceAPI(t *testing.T) {
@@ -67,6 +80,7 @@ func TestBrowserAcceptanceAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	var calls atomic.Int64
+	background := os.Getenv("NESTING_E2E_BACKGROUND") == "1"
 	factories := map[opt.Algorithm]opt.OptimizerFactory{}
 	for _, algorithm := range []opt.Algorithm{opt.BaselineAlgorithm, opt.NFPGreedyAlgorithm, opt.GeneticAlgorithm, opt.SimulatedAnnealingAlgorithm, opt.HybridAlgorithm} {
 		factories[algorithm] = func() (opt.Optimizer, error) {
@@ -97,7 +111,11 @@ func TestBrowserAcceptanceAPI(t *testing.T) {
 			if e != nil {
 				return nil, e
 			}
-			return browserMeasuredOptimizer{solver, &calls}, nil
+			measured := browserMeasuredOptimizer{solver, &calls}
+			if background {
+				return delayedBrowserOptimizer{measured}, nil
+			}
+			return measured, nil
 		}
 	}
 	registry, err := opt.NewOptimizerFactoryRegistry(factories)
@@ -111,6 +129,12 @@ func TestBrowserAcceptanceAPI(t *testing.T) {
 	run.Budgets = scoped
 	run.History = postgres.NewNestingRunRepository(scoped)
 	run.Operations = postgres.NewNestingOperationRepository(scoped)
+	if background {
+		queue := run.EnableBackground(postgres.NewNestingOperationRepository(scoped), cfg.Nesting.Workers, cfg.Nesting.Queue, nil)
+		queue.Start()
+		defer queue.Stop()
+	}
+
 	deps.RunNestingUseCase = run
 	app := transport.NewRouter(deps, cfg)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -118,6 +142,23 @@ func TestBrowserAcceptanceAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	stats := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if count := r.URL.Query().Get("seed_project_count"); count != "" {
+			n, err := strconv.Atoi(count)
+			owner, idErr := strconv.ParseInt(r.URL.Query().Get("owner_id"), 10, 64)
+			if err != nil || idErr != nil || owner <= 0 || (n != 20 && n != 100 && n != 500 && n != 1000) {
+				http.Error(w, "invalid collection fixture", 400)
+				return
+			}
+			_, err = db.ExecContext(r.Context(), `INSERT INTO projects(user_id,name,description)
+			  SELECT $1,'UX bulk '||(i%4),'UX fixture '||i FROM generate_series(1,$2) i
+			  WHERE NOT EXISTS (SELECT 1 FROM projects p WHERE p.user_id=$1 AND p.description='UX fixture '||i)`, owner, n)
+			if err != nil {
+				http.Error(w, "collection fixture failed", 500)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]int{"requested": n})
+			return
+		}
 		if r.URL.Query().Get("history_fixture") != "" {
 			fixture, err := browserHistoryFixture(r.Context(), db, r)
 			if err != nil {

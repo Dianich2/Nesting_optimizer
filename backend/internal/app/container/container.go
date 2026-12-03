@@ -411,6 +411,8 @@ func New(
 	updateProjectPatternUseCase.Transactions = scopedDB
 	deleteProjectPatternUseCase.Transactions = scopedDB
 	createPlacementUseCase.Transactions = scopedDB
+	createPlacementUseCase.Bulk = placementRepo
+	createPlacementUseCase.BatchPatterns = projectPatternRepo
 	updatePlacementUseCase.Transactions = scopedDB
 	deletePlacementUseCase.Transactions = scopedDB
 	updateProjectUseCase.Transactions = scopedDB

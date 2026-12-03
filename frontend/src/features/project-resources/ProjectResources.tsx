@@ -3,18 +3,19 @@ import { ConfirmDialog } from '../../components/dialogs/ConfirmDialog'
 import { CreateLibraryItemDialog } from '../library/CreateLibraryItemDialog'
 import { LibraryPicker } from './LibraryPicker'
 import { updateProjectResource, deleteProjectResource } from './api'
-import { useEffect, useState } from 'react'
+import { useCallback, useState } from 'react'
 
 import { useAuth } from '../auth/useAuth'
-import { getApiErrorMessage } from '../../shared/api/errorMessages'
+import { useRemoteCollection } from '../../shared/collections/useRemoteCollection'
+import { CollectionPager, CollectionSearch } from '../../shared/collections/CollectionControls'
+import type { CollectionQuery } from '../../shared/collections/query'
+import { GeometryPreview } from '../../shared/geometry/GeometryPreview'
 
 import { listProjectPatterns, listProjectSurfaces } from './api'
 
-import type { PaginatedResponse, ProjectResource } from './types'
+import type { ProjectResource } from './types'
 
 import './ProjectResources.css'
-
-const PAGE_SIZE = 20
 
 type ResourceKind = 'surfaces' | 'patterns'
 
@@ -31,49 +32,11 @@ function ResourceList({ projectId, kind, title, emptyMessage }: ResourceListProp
     const [picker, setPicker] = useState(false)
     const [editing, setEditing] = useState<ProjectResource | null>(null)
     const [deleting, setDeleting] = useState<ProjectResource | null>(null)
-    const [page, setPage] = useState(1)
-    const [reloadKey, setReloadKey] = useState(0)
-
-    const [data, setData] = useState<PaginatedResponse<ProjectResource> | null>(null)
-
-    const [isLoading, setIsLoading] = useState(true)
-    const [error, setError] = useState<string | null>(null)
-
-    useEffect(() => {
-        let active = true
-
-        async function loadResources() {
-            setIsLoading(true)
-            setError(null)
-            setData(null)
-
-            try {
-                const result =
-                    kind === 'surfaces'
-                        ? await listProjectSurfaces(authorizedRequest, projectId, page, PAGE_SIZE)
-                        : await listProjectPatterns(authorizedRequest, projectId, page, PAGE_SIZE)
-
-                if (active) {
-                    if (page > 1 && result.items.length === 0) setPage(page - 1)
-                    else setData(result)
-                }
-            } catch (caughtError) {
-                if (active) {
-                    setError(getApiErrorMessage(caughtError))
-                }
-            } finally {
-                if (active) {
-                    setIsLoading(false)
-                }
-            }
-        }
-
-        void loadResources()
-
-        return () => {
-            active = false
-        }
-    }, [authorizedRequest, projectId, kind, page, reloadKey])
+    const list = kind === 'surfaces' ? listProjectSurfaces : listProjectPatterns
+    const load = useCallback(({ page, size, search }: CollectionQuery, signal: AbortSignal) =>
+        list(authorizedRequest, projectId, page, size, search, signal), [authorizedRequest, list, projectId])
+    const collection = useRemoteCollection<ProjectResource>(load)
+    const { data, loading: isLoading, error } = collection
 
     return (
         <section className="project-resource-panel">
@@ -85,6 +48,8 @@ function ResourceList({ projectId, kind, title, emptyMessage }: ResourceListProp
 
                 {data && <span className="project-resource-count">{data.total}</span>}
             </header>
+            <CollectionSearch label={`Поиск: ${title}`} value={collection.search} onChange={collection.setSearch} />
+
 
             {isLoading ? (
                 <p className="project-resource-message" role="status">
@@ -97,13 +62,13 @@ function ResourceList({ projectId, kind, title, emptyMessage }: ResourceListProp
                     <button
                         type="button"
                         className="projects-button"
-                        onClick={() => setReloadKey((current) => current + 1)}
+                        onClick={collection.refresh}
                     >
                         Повторить
                     </button>
                 </div>
             ) : data && data.items.length === 0 ? (
-                <p className="project-resource-message">{emptyMessage}</p>
+                <p className="project-resource-message">{collection.search.trim() ? 'Ничего не найдено.' : emptyMessage}</p>
             ) : data ? (
                 <>
                     <ul className="project-resource-list">
@@ -115,6 +80,7 @@ function ResourceList({ projectId, kind, title, emptyMessage }: ResourceListProp
                                         Экземпляр № {item.id}
                                     </span>
                                 </div>
+                                <GeometryPreview item={item} kind={kind === 'surfaces' ? 'surface' : 'pattern'} />
                                 <div className="project-resource-actions">
                                     {kind === 'surfaces' && (
                                         <Link
@@ -143,34 +109,9 @@ function ResourceList({ projectId, kind, title, emptyMessage }: ResourceListProp
                         ))}
                     </ul>
 
-                    {data.total_pages > 1 && (
-                        <nav
-                            className="project-resource-pagination"
-                            aria-label={`Страницы: ${title}`}
-                        >
-                            <button
-                                type="button"
-                                className="projects-button"
-                                disabled={page <= 1}
-                                onClick={() => setPage((current) => current - 1)}
-                            >
-                                Назад
-                            </button>
-
-                            <span>
-                                {data.page} / {data.total_pages}
-                            </span>
-
-                            <button
-                                type="button"
-                                className="projects-button"
-                                disabled={page >= data.total_pages}
-                                onClick={() => setPage((current) => current + 1)}
-                            >
-                                Далее
-                            </button>
-                        </nav>
-                    )}
+                    <CollectionPager label={`Страницы: ${title}`} page={collection.page}
+                        size={collection.size} total={data.total} onPage={collection.setPage}
+                        onSize={collection.changeSize} />
                 </>
             ) : null}
             {picker && (
@@ -178,7 +119,7 @@ function ResourceList({ projectId, kind, title, emptyMessage }: ResourceListProp
                     projectId={projectId}
                     kind={kind}
                     onClose={() => setPicker(false)}
-                    onAdded={() => setReloadKey((value) => value + 1)}
+                    onAdded={collection.refresh}
                 />
             )}
             {editing && (
@@ -199,7 +140,7 @@ function ResourceList({ projectId, kind, title, emptyMessage }: ResourceListProp
                                 ...(geometryChanged ? { geometry: data.geometry } : {}),
                             },
                         )
-                        setReloadKey((value) => value + 1)
+                        collection.refresh()
                     }}
                 />
             )}
@@ -209,7 +150,7 @@ function ResourceList({ projectId, kind, title, emptyMessage }: ResourceListProp
                     onClose={() => setDeleting(null)}
                     onConfirm={async () => {
                         await deleteProjectResource(authorizedRequest, projectId, kind, deleting.id)
-                        setReloadKey((value) => value + 1)
+                        collection.refresh()
                     }}
                 >
                     <p>

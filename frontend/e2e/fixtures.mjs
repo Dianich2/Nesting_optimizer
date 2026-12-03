@@ -50,7 +50,7 @@ export async function session(page, prefix) {
         expect(response.status(), `${method} ${path}`).toBe(status)
         return status === 204 ? null : response.json()
     }
-    return { call }
+    return { call, login, password }
 }
 export async function dataset(call, name, geometries = [rect(10, 10)], sheet = rect(100, 100)) {
     const project = await call('POST', '/projects', { name }, 201)

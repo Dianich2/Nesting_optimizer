@@ -390,6 +390,8 @@ definitions:
         items:
           $ref: '#/definitions/dto.ListPlacementsItemResponse'
         type: array
+      layout_version:
+        type: string
     type: object
   dto.ListProjectPatternsItemResponse:
     properties:
@@ -531,6 +533,9 @@ definitions:
     properties:
       algorithm:
         type: string
+      computation_started_at:
+        type: string
+        x-nullable: true
       created_at:
         type: string
       duration_ms:
@@ -560,6 +565,10 @@ definitions:
       placed_count:
         type: integer
         x-nullable: true
+      quality:
+        allOf:
+        - $ref: '#/definitions/nesting.RunQuality'
+        x-nullable: true
       requested_count:
         type: integer
       started_at:
@@ -567,6 +576,7 @@ definitions:
         x-nullable: true
       status:
         enum:
+        - queued
         - running
         - completed
         - cancelled
@@ -598,8 +608,24 @@ definitions:
     type: object
   dto.NestingOperationResponse:
     properties:
+      accepted_at:
+        type: string
+      algorithm:
+        type: string
+      background_enabled:
+        type: boolean
+      computation_started_at:
+        type: string
       failure:
         $ref: '#/definitions/dto.NestingOperationFailure'
+      finished_at:
+        type: string
+      operation_key:
+        type: string
+      phase:
+        type: string
+      requested_count:
+        type: integer
       result:
         $ref: '#/definitions/dto.RunNestingResponse'
       status:
@@ -625,6 +651,26 @@ definitions:
         type: string
       refresh_token:
         type: string
+    type: object
+  dto.RestoreLayoutRequest:
+    properties:
+      items:
+        items:
+          $ref: '#/definitions/dto.RestorePlacementItem'
+        type: array
+    type: object
+  dto.RestorePlacementItem:
+    properties:
+      pattern_version:
+        type: string
+      project_pattern_id:
+        type: integer
+      rotation:
+        type: number
+      x:
+        type: number
+      "y":
+        type: number
     type: object
   dto.RunNestingMetricsResponse:
     properties:
@@ -684,12 +730,16 @@ definitions:
     type: object
   dto.RunNestingResponse:
     properties:
+      computation_ms:
+        type: integer
       metrics:
         $ref: '#/definitions/dto.RunNestingMetricsResponse'
       placements:
         items:
           $ref: '#/definitions/dto.RunNestingPlacementResponse'
         type: array
+      quality:
+        $ref: '#/definitions/nesting.RunQuality'
       unplaced:
         items:
           $ref: '#/definitions/dto.RunNestingUnplacedPatternResponse'
@@ -886,6 +936,19 @@ definitions:
       error:
         $ref: '#/definitions/httperror.ErrorBody'
     type: object
+  nesting.RunQuality:
+    properties:
+      comparison_fingerprint:
+        type: string
+      packing_density:
+        type: number
+      used_area:
+        type: number
+      used_height:
+        type: number
+      used_width:
+        type: number
+    type: object
 info:
   contact: {}
   description: Backend API for nonlinear dense nesting of flat surfaces.
@@ -987,6 +1050,11 @@ paths:
         in: query
         name: page_size
         type: integer
+      - description: Name substring or exact ID
+        in: query
+        maxLength: 200
+        name: q
+        type: string
       produces:
       - application/json
       responses:
@@ -1164,6 +1232,20 @@ paths:
         in: query
         name: page_size
         type: integer
+      - description: Name substring or exact ID
+        in: query
+        maxLength: 200
+        name: q
+        type: string
+      - description: Project order
+        enum:
+        - name
+        - -name
+        - created_at
+        - -created_at
+        in: query
+        name: sort
+        type: string
       produces:
       - application/json
       responses:
@@ -1341,6 +1423,11 @@ paths:
         in: query
         name: page_size
         type: integer
+      - description: Name substring or exact ID
+        in: query
+        maxLength: 200
+        name: q
+        type: string
       - description: Project ID
         in: path
         name: project_id
@@ -1690,6 +1777,11 @@ paths:
         in: query
         name: page_size
         type: integer
+      - description: Name substring or exact ID
+        in: query
+        maxLength: 200
+        name: q
+        type: string
       - description: Project ID
         in: path
         name: project_id
@@ -1890,7 +1982,8 @@ paths:
     post:
       consumes:
       - application/json
-      description: Calculate and save automatic nesting. Writes are atomic and reject
+      description: Register an automatic nesting job and return 202. Success and failure
+        replays preserve their existing HTTP contracts. Writes are atomic and reject
         stale source snapshots. A reused UUID checks fingerprint first (409 on mismatch),
         then returns the durable response or 410 nesting_result_expired after compaction,
         without recomputing. The JSON body must contain only documented fields.
@@ -1922,6 +2015,10 @@ paths:
           description: OK
           schema:
             $ref: '#/definitions/dto.RunNestingResponse'
+        "202":
+          description: Accepted
+          schema:
+            $ref: '#/definitions/dto.NestingOperationResponse'
         "400":
           description: Bad Request
           schema:
@@ -2021,8 +2118,10 @@ paths:
         required: true
         type: string
       responses:
-        "204":
-          description: No Content
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/dto.NestingOperationResponse'
         "400":
           description: Bad Request
           schema:
@@ -2079,7 +2178,67 @@ paths:
       security:
       - BearerAuth: []
       summary: Read nesting operation status
+  /api/v1/projects/{project_id}/surfaces/{project_surface_id}/nesting/operations/active:
+    get:
+      parameters:
+      - description: Project ID
+        in: path
+        name: project_id
+        required: true
+        type: integer
+      - description: Project surface ID
+        in: path
+        name: project_surface_id
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/dto.NestingOperationResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/httperror.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Discover the current queued or running nesting job
   /api/v1/projects/{project_id}/surfaces/{project_surface_id}/placements:
+    delete:
+      parameters:
+      - description: Project ID
+        in: path
+        name: project_id
+        required: true
+        type: integer
+      - description: Project surface ID
+        in: path
+        name: project_surface_id
+        required: true
+        type: integer
+      - description: Version from the placement collection
+        in: header
+        name: X-Layout-Version
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/dto.ListPlacementsResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/httperror.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Clear the confirmed saved layout
+      tags:
+      - Placements
     get:
       description: List Placements
       parameters:
@@ -2170,6 +2329,48 @@ paths:
       security:
       - BearerAuth: []
       summary: Create Placement
+  /api/v1/projects/{project_id}/surfaces/{project_surface_id}/placements/restore:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Project ID
+        in: path
+        name: project_id
+        required: true
+        type: integer
+      - description: Project surface ID
+        in: path
+        name: project_surface_id
+        required: true
+        type: integer
+      - description: Version from the placement collection
+        in: header
+        name: X-Layout-Version
+        required: true
+        type: string
+      - description: Layout to restore
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/dto.RestoreLayoutRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/dto.ListPlacementsResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/httperror.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Restore the confirmed empty layout in one transaction
+      tags:
+      - Placements
   /api/v1/surfaces:
     get:
       description: List Surfaces
@@ -2184,6 +2385,11 @@ paths:
         in: query
         name: page_size
         type: integer
+      - description: Name substring or exact ID
+        in: query
+        maxLength: 200
+        name: q
+        type: string
       produces:
       - application/json
       responses:

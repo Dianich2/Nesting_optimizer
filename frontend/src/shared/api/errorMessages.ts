@@ -56,7 +56,7 @@ export function getApiErrorMessage(
     if (error.code === 'nesting_cancelled')
         return 'Расчёт отменён. Сохранённая раскладка не изменилась.'
     if (error.code === 'nesting_timeout')
-        return 'Достигнут предел расчёта 120 секунд. Прежняя раскладка сохранена. Попробуйте меньше углов или другой алгоритм; это не гарантирует размещение.'
+        return 'Истёк лимит расчёта в прежней версии. Раскладка сохранена.'
     if (error.code === 'nesting_not_running')
         return 'Сервер ещё не начал расчёт или уже завершил его.'
     if (
@@ -96,6 +96,8 @@ export function getApiErrorMessage(
 
     const placementReason = error.details.find(({ field }) => field === 'placement')?.code
     switch (placementReason) {
+        case 'layout_stale':
+            return 'Раскладка или проектные лекала изменились. Обновите данные перед повтором.'
         case 'placement_version_conflict':
             return 'Размещение изменилось после загрузки. Обновите раскладку.'
         case 'placement_in_hole':
@@ -113,6 +115,8 @@ export function getApiErrorMessage(
             return 'Поверхность проекта недоступна или удалена.'
         if (error.message === 'project not found') return 'Проект недоступен или удалён.'
     }
+    if (error.message === 'nesting is already active on this surface' || error.message === 'nesting is active on this surface')
+        return 'На этой поверхности уже выполняется или ожидает запуска автораскрой.'
     if (error.status === 503) return 'Сервер временно занят. Попробуйте позже.'
 
     if (error.status === 400 && error.details.length > 0) {

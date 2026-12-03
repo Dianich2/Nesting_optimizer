@@ -8,6 +8,7 @@ import (
 	domaingeometry "server_nesting_optimizer/internal/domain/geometry"
 	domainprojectsurface "server_nesting_optimizer/internal/domain/project_surface"
 	"server_nesting_optimizer/internal/geometry"
+	"server_nesting_optimizer/internal/usecase/listquery"
 	projectsurfaceusecase "server_nesting_optimizer/internal/usecase/project_surface"
 	"time"
 )
@@ -140,6 +141,7 @@ func (r *ProjectSurfaceRepository) ListByProjectID(
 	projectID int64,
 	limit int,
 	offset int,
+	query listquery.Options,
 ) (projectsurfaceusecase.ProjectSurfaceListResult, error) {
 	rows := make([]ProjectSurfaceListRow, 0)
 
@@ -151,6 +153,8 @@ func (r *ProjectSurfaceRepository) ListByProjectID(
 		userID,
 		limit,
 		offset,
+		query.Search,
+		query.ID,
 	); err != nil {
 		return projectsurfaceusecase.ProjectSurfaceListResult{}, fmt.Errorf(
 			"list project surfaces by project id: %w",

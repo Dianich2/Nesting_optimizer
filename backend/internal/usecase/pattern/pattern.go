@@ -3,6 +3,7 @@ package pattern
 import (
 	domaingeometry "server_nesting_optimizer/internal/domain/geometry"
 	domainpattern "server_nesting_optimizer/internal/domain/pattern"
+	"server_nesting_optimizer/internal/usecase/listquery"
 	"time"
 )
 
@@ -34,6 +35,7 @@ type GetPatternByIDOutput struct {
 }
 
 type ListPatternsInput struct {
+	Query    listquery.Options
 	UserID   int64
 	Page     int
 	PageSize int

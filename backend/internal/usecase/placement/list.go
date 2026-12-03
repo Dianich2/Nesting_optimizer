@@ -38,7 +38,7 @@ func (uc *ListPlacementsUseCase) Execute(
 		)
 	}
 
-	_, err := uc.projectSurfaceRepo.GetByID(
+	surface, err := uc.projectSurfaceRepo.GetByID(
 		ctx,
 		input.UserID,
 		input.ProjectID,
@@ -106,5 +106,6 @@ func (uc *ListPlacementsUseCase) Execute(
 		)
 	}
 
-	return listOfPlacements, nil
+	listOfPlacements.LayoutVersion, err = layoutVersion(surface, placementRows(repoListOfPlacements))
+	return listOfPlacements, err
 }

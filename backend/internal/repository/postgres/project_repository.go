@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"server_nesting_optimizer/internal/usecase/listquery"
 
 	domainproject "server_nesting_optimizer/internal/domain/project"
 	projectusecase "server_nesting_optimizer/internal/usecase/project"
@@ -95,6 +96,7 @@ func (r *ProjectRepository) ListByUserID(
 	userID int64,
 	limit int,
 	offset int,
+	query listquery.Options,
 ) (projectusecase.ProjectListResult, error) {
 	rows := make([]ProjectListRow, 0)
 
@@ -105,6 +107,9 @@ func (r *ProjectRepository) ListByUserID(
 		userID,
 		limit,
 		offset,
+		query.Search,
+		query.ID,
+		query.Sort,
 	); err != nil {
 		return projectusecase.ProjectListResult{}, fmt.Errorf(
 			"list projects by user id: %w",

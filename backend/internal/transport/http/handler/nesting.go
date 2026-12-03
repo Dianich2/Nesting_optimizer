@@ -2,12 +2,15 @@ package handler
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"github.com/google/uuid"
 	"io"
 	"server_nesting_optimizer/internal/transport/http/dto"
 	httperror "server_nesting_optimizer/internal/transport/http/errors"
 	"server_nesting_optimizer/internal/transport/http/mapper"
 	nestingusecase "server_nesting_optimizer/internal/usecase/nesting"
+	"time"
 
 	"github.com/gofiber/fiber/v3"
 	"server_nesting_optimizer/pkg/apperror"
@@ -28,7 +31,7 @@ func NewNestingHandler(
 
 // godoc: RunNesting godoc
 // @Summary Run automatic nesting
-// @Description Calculate and save automatic nesting. Writes are atomic and reject stale source snapshots. A reused UUID checks fingerprint first (409 on mismatch), then returns the durable response or 410 nesting_result_expired after compaction, without recomputing. The JSON body must contain only documented fields.
+// @Description Register an automatic nesting job and return 202. Success and failure replays preserve their existing HTTP contracts. Writes are atomic and reject stale source snapshots. A reused UUID checks fingerprint first (409 on mismatch), then returns the durable response or 410 nesting_result_expired after compaction, without recomputing. The JSON body must contain only documented fields.
 // @Accept json
 // @Produce json
 // @Param project_id path int true "Project ID"
@@ -39,6 +42,7 @@ func NewNestingHandler(
 // @Failure 408 {object} httperror.ErrorResponse
 // @Param nestingParams body dto.RunNestingRequest true "Nesting Params"
 // @Success 200 {object} dto.RunNestingResponse
+// @Success 202 {object} dto.NestingOperationResponse
 // @Failure 400 {object} httperror.ErrorResponse
 // @Failure 401 {object} httperror.ErrorResponse
 // @Failure 404 {object} httperror.ErrorResponse
@@ -80,6 +84,21 @@ func (h *NestingHandler) Run(c fiber.Ctx) error {
 	key, err := parseExecutionKey(c.Get("Idempotency-Key"))
 	if err != nil {
 		return err
+	}
+	if h.runNestingUseCase.Background != nil {
+		ctx, cancel := context.WithTimeout(c.Context(), 10*time.Second)
+		defer cancel()
+		status, err := h.runNestingUseCase.Submit(ctx, inputRunNestingUseCase, key)
+		if err != nil {
+			return httperror.Handle(c, err)
+		}
+		if status.Status == "completed" && status.Result != nil {
+			return c.JSON(mapper.ToRunNestingResponse(*status.Result))
+		}
+		if status.Failure != nil {
+			return httperror.Handle(c, &apperror.AppError{Code: status.Failure.Code, Message: status.Failure.Message, Details: status.Failure.Details})
+		}
+		return c.Status(fiber.StatusAccepted).JSON(operationResponse(status))
 	}
 	executionKey := nestingExecution{userID: userID, projectID: projectID, surfaceID: projectSurfaceID, key: key}
 	ctx, finish := h.executions.begin(c.Context(), executionKey)
@@ -130,7 +149,17 @@ func (h *NestingHandler) GetOperation(c fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	response := dto.NestingOperationResponse{Status: status.Status}
+	return c.JSON(operationResponse(status))
+}
+
+func operationResponse(status nestingusecase.OperationStatus) dto.NestingOperationResponse {
+	response := dto.NestingOperationResponse{
+		Status: status.Status, Algorithm: status.Algorithm, RequestedCount: status.RequestedCount,
+		Phase: status.Phase, AcceptedAt: status.AcceptedAt, ComputationStartedAt: status.ComputationStartedAt, FinishedAt: status.FinishedAt,
+	}
+	if status.Key != uuid.Nil {
+		response.OperationKey = status.Key.String()
+	}
 	if status.Failure != nil {
 		response.Failure = &dto.NestingOperationFailure{Code: string(status.Failure.Code), Message: status.Failure.Message}
 	}
@@ -138,6 +167,36 @@ func (h *NestingHandler) GetOperation(c fiber.Ctx) error {
 		result := mapper.ToRunNestingResponse(*status.Result)
 		response.Result = &result
 	}
+	return response
+}
+
+// @Summary Discover the current queued or running nesting job
+// @Produce json
+// @Param project_id path int true "Project ID"
+// @Param project_surface_id path int true "Project surface ID"
+// @Success 200 {object} dto.NestingOperationResponse
+// @Failure 404 {object} httperror.ErrorResponse
+// @Security BearerAuth
+// @Router /api/v1/projects/{project_id}/surfaces/{project_surface_id}/nesting/operations/active [get]
+func (h *NestingHandler) ActiveOperation(c fiber.Ctx) error {
+	projectID, err := getIDFromPath(c, "project_id")
+	if err != nil {
+		return err
+	}
+	surfaceID, err := getIDFromPath(c, "project_surface_id")
+	if err != nil {
+		return err
+	}
+	userID, err := getUserID(c)
+	if err != nil {
+		return err
+	}
+	status, err := h.runNestingUseCase.ActiveOperation(c.Context(), userID, projectID, surfaceID)
+	if err != nil {
+		return httperror.Handle(c, err)
+	}
+	response := operationResponse(status)
+	response.BackgroundEnabled = h.runNestingUseCase.Background != nil
 	return c.JSON(response)
 }
 
@@ -186,14 +245,16 @@ func (h *NestingHandler) History(c fiber.Ctx) error {
 			durationMS = &value
 		}
 		response.Items = append(response.Items, dto.NestingHistoryItem{
-			OperationKey: key,
-			Status:       run.Status,
-			StartedAt:    run.StartedAt,
-			FinishedAt:   run.FinishedAt,
-			ErrorCode:    run.ErrorCode,
-			ErrorMessage: run.ErrorMessage,
-			Parameters:   run.Parameters,
-			ID:           run.ID, Algorithm: string(run.Algorithm), KeepExisting: run.KeepExisting,
+			Quality:              run.Quality,
+			OperationKey:         key,
+			ComputationStartedAt: run.ComputationStartedAt,
+			Status:               run.Status,
+			StartedAt:            run.StartedAt,
+			FinishedAt:           run.FinishedAt,
+			ErrorCode:            run.ErrorCode,
+			ErrorMessage:         run.ErrorMessage,
+			Parameters:           run.Parameters,
+			ID:                   run.ID, Algorithm: string(run.Algorithm), KeepExisting: run.KeepExisting,
 			RequestedCount: run.RequestedCount, PlacedCount: run.PlacedCount, SurfaceArea: run.SurfaceArea,
 			PlacedArea: run.PlacedArea, Utilization: run.Utilization, DurationMS: durationMS, CreatedAt: run.CreatedAt,
 		})

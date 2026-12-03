@@ -13,6 +13,8 @@ import (
 )
 
 type CreatePlacementUseCase struct {
+	Bulk               BulkRepository
+	BatchPatterns      PatternBatchRepository
 	Transactions       projecttransaction.Executor
 	placementRepo      PlacementRepository
 	projectSurfaceRepo ProjectSurfaceRepository

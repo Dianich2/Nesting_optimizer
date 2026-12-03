@@ -46,6 +46,7 @@ const listSurfacesQuery = `
 			COUNT(*) OVER() AS total
 		FROM surfaces
 		WHERE user_id = $1
+			AND ($4 = '' OR id = $5 OR strpos(lower(name), lower($4)) > 0)
 	),
 	paged AS (
 		SELECT 

@@ -89,6 +89,9 @@ func registerPlacementRoutes(
 	api.Post("/projects/:project_id/surfaces/:project_surface_id/placements", placementHandler.Create)
 	api.Get("/projects/:project_id/placements/:placement_id", placementHandler.GetByID)
 	api.Get("/projects/:project_id/surfaces/:project_surface_id/placements", placementHandler.ListPlacements)
+	api.Delete("/projects/:project_id/surfaces/:project_surface_id/placements", placementHandler.ClearLayout)
+	api.Post("/projects/:project_id/surfaces/:project_surface_id/placements/restore", placementHandler.RestoreLayout)
+
 	api.Patch("/projects/:project_id/placements/:placement_id", placementHandler.Update)
 	api.Delete("/projects/:project_id/placements/:placement_id", placementHandler.Delete)
 }
@@ -99,6 +102,7 @@ func registerNestingRoutes(
 ) {
 	api.Post("/projects/:project_id/surfaces/:project_surface_id/nesting", nestingHandler.Run)
 	api.Delete("/projects/:project_id/surfaces/:project_surface_id/nesting/operations/:operation_key", nestingHandler.Cancel)
+	api.Get("/projects/:project_id/surfaces/:project_surface_id/nesting/operations/active", nestingHandler.ActiveOperation)
 	api.Get("/projects/:project_id/surfaces/:project_surface_id/nesting/operations/:operation_key", nestingHandler.GetOperation)
 	api.Get("/projects/:project_id/surfaces/:project_surface_id/nesting/history", nestingHandler.History)
 }

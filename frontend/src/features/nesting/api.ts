@@ -2,7 +2,6 @@ import type { AuthContextValue } from '../auth/AuthContext'
 import type {
     PolygonGeometry,
     ProjectPattern,
-    ProjectSurface,
     PaginatedResponse,
 } from '../project-resources/types'
 
@@ -16,13 +15,26 @@ export interface Placement {
     geometry: PolygonGeometry
     updated_at: string
 }
+export interface PlacementCollection {
+    items: Placement[]
+    layout_version: string
+}
 export interface NestingRequest {
     algorithm: string
     patterns: { project_pattern_id: number; quantity: number }[]
     allowed_rotations: number[]
     keep_existing: boolean
 }
+export interface LayoutQuality {
+    used_width: number
+    used_height: number
+    used_area: number
+    packing_density: number | null
+    comparison_fingerprint: string
+}
 export interface NestingResult {
+    quality?: LayoutQuality
+    computation_ms?: number
     placements: Placement[]
     unplaced: { project_pattern_id: number; quantity: number }[]
     metrics: {
@@ -34,7 +46,15 @@ export interface NestingResult {
     }
 }
 export interface NestingOperationStatus {
-    status: 'unknown' | 'running' | 'completed' | 'failed'
+    status: 'unknown' | 'queued' | 'running' | 'completed' | 'failed'
+    background_enabled?: boolean
+    operation_key?: string
+    algorithm?: string
+    requested_count?: number
+    accepted_at?: string
+    computation_started_at?: string
+    finished_at?: string
+    phase?: string
     result?: NestingResult
     failure?: { code: string; message: string }
 }
@@ -54,19 +74,5 @@ export async function allProjectPatterns(
         result.push(...response.items)
         if (page >= response.total_pages) return result
         page++
-    }
-}
-
-export async function allProjectSurfaces(
-    request: Request,
-    projectId: number,
-): Promise<ProjectSurface[]> {
-    const result: ProjectSurface[] = []
-    for (let page = 1; ; page++) {
-        const response = await request<PaginatedResponse<ProjectSurface>>(
-            `/projects/${projectId}/surfaces?page=${page}&page_size=100`,
-        )
-        result.push(...response.items)
-        if (page >= response.total_pages) return result
     }
 }

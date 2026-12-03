@@ -9,6 +9,7 @@ import (
 	"server_nesting_optimizer/internal/maintenance"
 	"server_nesting_optimizer/internal/repository/postgres"
 	httptransport "server_nesting_optimizer/internal/transport/http"
+	nestingcase "server_nesting_optimizer/internal/usecase/nesting"
 	"server_nesting_optimizer/pkg/logger"
 	"sync"
 
@@ -22,6 +23,7 @@ type App struct {
 	server   *fiber.App
 	db       *sqlx.DB
 	worker   *maintenance.Worker
+	jobs     *nestingcase.BackgroundQueue
 	stopOnce sync.Once
 }
 
@@ -55,13 +57,15 @@ func New() (*App, error) {
 		return nil, fmt.Errorf("create dependencies: %w", err)
 	}
 
-	server := httptransport.NewRouter(deps, cfg)
 	n := cfg.Nesting
+	jobs := deps.RunNestingUseCase.EnableBackground(postgres.NewNestingOperationRepository(&postgres.ScopedDB{DB: db}), n.Workers, n.Queue, log)
+	server := httptransport.NewRouter(deps, cfg)
 	worker := maintenance.New(postgres.NewNestingOperationRepository(db), maintenance.Options{Enabled: n.CleanupEnabled, ExpiryInterval: n.ExpiryInterval, CleanupInterval: n.CleanupInterval, Retention: n.ResultRetention, BatchSize: n.CleanupBatchSize, QueryTimeout: n.CleanupQueryTimeout}, log, nil)
 
 	return &App{
 		cfg:    cfg,
 		worker: worker,
+		jobs:   jobs,
 		log:    log,
 		server: server,
 		db:     db,
@@ -69,6 +73,8 @@ func New() (*App, error) {
 }
 
 func (a *App) Run() error {
+	a.jobs.Start()
+	defer a.jobs.Stop()
 	a.worker.Start()
 	defer a.worker.Stop()
 	addr := fmt.Sprintf(":%d", a.cfg.HTTP.Port)
@@ -84,6 +90,9 @@ func (a *App) Run() error {
 
 func (a *App) Stop() {
 	a.stopOnce.Do(func() {
+		if a.jobs != nil {
+			a.jobs.Stop()
+		}
 		if a.worker != nil {
 			a.worker.Stop()
 		}

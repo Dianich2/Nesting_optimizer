@@ -9,6 +9,11 @@ export interface PlacementChange {
     id: number
     before: PlacementPose | null
     after: PlacementPose | null
+    bulk?: {
+        items: (PlacementPose & { id: number; pattern_version: string })[]
+        emptyVersion: string
+        selected: number | null
+    }
 }
 
 export interface PlacementHistory {
@@ -37,7 +42,18 @@ export function confirmReplay(
         [reversed]: [...history[reversed], change],
     }
     if (newID === change.id) return next
-    const remap = (value: PlacementChange) =>
-        value.id === change.id ? { ...value, id: newID } : value
-    return { undo: next.undo.map(remap), redo: next.redo.map(remap) }
+    return remapPlacementHistory(next, new Map([[change.id, newID]]))
+}
+
+export function remapPlacementHistory(history: PlacementHistory, ids: Map<number, number>): PlacementHistory {
+    function remap(change: PlacementChange): PlacementChange {
+        if (!change.bulk) return { ...change, id: ids.get(change.id) ?? change.id }
+        const { bulk } = change
+        return { ...change, bulk: {
+            ...bulk,
+            selected: bulk.selected === null ? null : ids.get(bulk.selected) ?? bulk.selected,
+            items: bulk.items.map((item) => ({ ...item, id: ids.get(item.id) ?? item.id })),
+        } }
+    }
+    return { undo: history.undo.map(remap), redo: history.redo.map(remap) }
 }

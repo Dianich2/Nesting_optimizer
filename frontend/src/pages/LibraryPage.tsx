@@ -1,10 +1,13 @@
 import { ConfirmDialog } from '../components/dialogs/ConfirmDialog'
-import { useEffect, useState } from 'react'
+import { useCallback, useState } from 'react'
 
 import { useAuth } from '../features/auth/useAuth'
 import type { LibraryKind } from '../features/library/api'
-import type { LibraryItem, LibraryListResponse } from '../features/library/types'
-import { getApiErrorMessage } from '../shared/api/errorMessages'
+import type { LibraryItem } from '../features/library/types'
+import { useRemoteCollection } from '../shared/collections/useRemoteCollection'
+import { CollectionPager, CollectionSearch } from '../shared/collections/CollectionControls'
+import type { CollectionQuery } from '../shared/collections/query'
+import { GeometryPreview } from '../shared/geometry/GeometryPreview'
 import {
     createLibraryItem,
     deleteLibraryItem,
@@ -16,8 +19,6 @@ import type { CreateLibraryItemRequest } from '../features/library/types'
 
 import './LibraryPage.css'
 
-const PAGE_SIZE = 20
-
 type DialogSelection = { kind: LibraryKind; item?: LibraryItem }
 
 interface LibrarySectionProps {
@@ -28,6 +29,7 @@ interface LibrarySectionProps {
     onEdit: (kind: LibraryKind, item: LibraryItem) => void
     onDelete: (kind: LibraryKind, item: LibraryItem) => Promise<void>
     deletingKey: string | null
+    revision: number
 }
 
 function LibrarySection({
@@ -38,46 +40,14 @@ function LibrarySection({
     onEdit,
     onDelete,
     deletingKey,
+    revision,
 }: LibrarySectionProps) {
     const { authorizedRequest } = useAuth()
 
-    const [page, setPage] = useState(1)
-    const [reloadKey, setReloadKey] = useState(0)
-
-    const [data, setData] = useState<LibraryListResponse | null>(null)
-    const [loading, setLoading] = useState(true)
-    const [error, setError] = useState<string | null>(null)
-
-    useEffect(() => {
-        let active = true
-
-        async function load() {
-            setLoading(true)
-            setError(null)
-            setData(null)
-
-            try {
-                const result = await listLibraryItems(authorizedRequest, kind, page, PAGE_SIZE)
-
-                if (active) {
-                    setData(result)
-                }
-            } catch (caughtError) {
-                if (active) {
-                    setError(getApiErrorMessage(caughtError))
-                }
-            } finally {
-                if (active) {
-                    setLoading(false)
-                }
-            }
-        }
-
-        void load()
-        return () => {
-            active = false
-        }
-    }, [authorizedRequest, kind, page, reloadKey])
+    const load = useCallback(({ page, size, search }: CollectionQuery, signal: AbortSignal) =>
+        listLibraryItems(authorizedRequest, kind, page, size, search, signal), [authorizedRequest, kind])
+    const collection = useRemoteCollection(load, revision)
+    const { data, loading, error } = collection
 
     return (
         <section className="library-panel">
@@ -90,6 +60,8 @@ function LibrarySection({
                     </button>
                 </div>
             </header>
+            <CollectionSearch label={`Поиск: ${title}`} value={collection.search} onChange={collection.setSearch} />
+
 
             {loading ? (
                 <p className="library-message" role="status">
@@ -101,13 +73,13 @@ function LibrarySection({
                     <button
                         type="button"
                         className="library-button"
-                        onClick={() => setReloadKey((value) => value + 1)}
+                        onClick={collection.refresh}
                     >
                         Повторить
                     </button>
                 </div>
             ) : data && data.items.length === 0 ? (
-                <p className="library-message">{emptyMessage}</p>
+                <p className="library-message">{collection.search.trim() ? 'Ничего не найдено.' : emptyMessage}</p>
             ) : data ? (
                 <>
                     <ul className="library-items">
@@ -123,6 +95,7 @@ function LibrarySection({
                                                 ` · Отверстий: ${item.geometry.holes.length}`}
                                         </span>
                                     </div>
+                                    <GeometryPreview item={item} kind={kind === 'surfaces' ? 'surface' : 'pattern'} />
                                     <div className="library-item-actions">
                                         <span className="library-item-id">№ {item.id}</span>
                                         <button
@@ -146,29 +119,9 @@ function LibrarySection({
                             )
                         })}
                     </ul>
-                    {data.total_pages > 1 && (
-                        <nav className="library-pagination" aria-label={`Страницы: ${title}`}>
-                            <button
-                                type="button"
-                                className="library-button"
-                                disabled={page <= 1}
-                                onClick={() => setPage((value) => value - 1)}
-                            >
-                                Назад
-                            </button>
-                            <span>
-                                {data.page} / {data.total_pages}
-                            </span>
-                            <button
-                                type="button"
-                                className="library-button"
-                                disabled={page >= data.total_pages}
-                                onClick={() => setPage((value) => value + 1)}
-                            >
-                                Далее
-                            </button>
-                        </nav>
-                    )}
+                    <CollectionPager label={`Страницы: ${title}`} page={collection.page}
+                        size={collection.size} total={data.total} onPage={collection.setPage}
+                        onSize={collection.changeSize} />
                 </>
             ) : null}
         </section>
@@ -218,7 +171,7 @@ export function LibraryPage() {
 
             <div className="library-grid">
                 <LibrarySection
-                    key={`surfaces-${reloadKey}`}
+                    revision={reloadKey}
                     kind="surfaces"
                     title="Поверхности"
                     emptyMessage="В библиотеке пока нет поверхностей."
@@ -228,7 +181,7 @@ export function LibraryPage() {
                     deletingKey={deletingKey}
                 />
                 <LibrarySection
-                    key={`patterns-${reloadKey}`}
+                    revision={reloadKey}
                     kind="patterns"
                     title="Лекала"
                     emptyMessage="В библиотеке пока нет лекал."

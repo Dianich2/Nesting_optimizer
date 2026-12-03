@@ -23,6 +23,7 @@ import (
 )
 
 type RunNestingUseCase struct {
+	Background               *BackgroundQueue
 	Budgets                  InputBudget
 	Limiter                  *ComputeLimiter
 	History                  HistoryRepository
@@ -68,8 +69,6 @@ func (uc *RunNestingUseCase) Execute(
 }
 
 func (uc *RunNestingUseCase) ExecuteWithKey(ctx context.Context, input RunNestingInput, rawKey string) (RunNestingOutput, error) {
-	ctx, cancel := context.WithTimeout(ctx, ExecutionTimeout)
-	defer cancel()
 	if rawKey != "" {
 		key, err := parseOperationKey(rawKey)
 		if err != nil {
@@ -81,6 +80,7 @@ func (uc *RunNestingUseCase) ExecuteWithKey(ctx context.Context, input RunNestin
 }
 
 type calculatedLayout struct {
+	quality    nesting.RunQuality
 	result     nesting.Result
 	placements []preparedPlacement
 	duration   time.Duration
@@ -259,6 +259,10 @@ func (uc *RunNestingUseCase) calculate(ctx context.Context, input RunNestingInpu
 	if err != nil {
 		return calculatedLayout{}, err
 	}
+	return uc.calculateSnapshot(ctx, input, snapshot)
+}
+
+func (uc *RunNestingUseCase) calculateSnapshot(ctx context.Context, input RunNestingInput, snapshot preparedSnapshot) (layout calculatedLayout, calculationErr error) {
 	optimizer, err := uc.optimizerRegistry.Get(input.Algorithm)
 	if err != nil {
 		return calculatedLayout{}, apperror.Validation("unsupported algorithm")
@@ -317,7 +321,12 @@ func (uc *RunNestingUseCase) calculate(ctx context.Context, input RunNestingInpu
 		return calculatedLayout{}, apperror.Internal("optimizer returned an invalid layout", err)
 	}
 
-	return calculatedLayout{result: result, placements: preparedPlacements, duration: duration, snapshot: snapshot}, nil
+	layout = calculatedLayout{result: result, placements: preparedPlacements, duration: duration, snapshot: snapshot}
+	layout.quality, err = uc.measureQuality(layout, input.KeepExisting)
+	if err != nil {
+		return calculatedLayout{}, apperror.Internal("measure layout quality", err)
+	}
+	return layout, nil
 }
 
 func (uc *RunNestingUseCase) executeAndCommit(ctx context.Context, input RunNestingInput, finish func(context.Context, RunNestingOutput) error) (RunNestingOutput, error) {
@@ -339,6 +348,12 @@ func (uc *RunNestingUseCase) commit(ctx context.Context, input RunNestingInput, 
 		return RunNestingOutput{}, apperror.Internal("revalidate nesting result", err)
 	}
 	computed.placements = placements
+	if uc.Background != nil {
+		writeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		ctx = writeCtx
+	}
+
 	return projecttransaction.Run(ctx, uc.Transactions, input.ProjectID, input.UserID, func(ctx context.Context) (RunNestingOutput, error) {
 		current, err := uc.loadSnapshot(ctx, input)
 		if err != nil {
@@ -372,6 +387,7 @@ func (uc *RunNestingUseCase) persist(ctx context.Context, input RunNestingInput,
 		return RunNestingOutput{}, apperror.Internal("encode nesting history parameters", err)
 	}
 	nestingRun := nestingrun.NestingRun{
+		Quality:          &computed.quality,
 		Parameters:       parameters,
 		ProjectSurfaceID: input.ProjectSurfaceID,
 		Algorithm:        input.Algorithm,
@@ -453,6 +469,7 @@ func (uc *RunNestingUseCase) persist(ctx context.Context, input RunNestingInput,
 	}
 
 	runNestingOutput := RunNestingOutput{
+		Quality:    &computed.quality,
 		Placements: make([]PlacementItem, 0, len(savedPlacements)),
 		Unplaced:   result.Unplaced,
 		Metrics:    result.Metrics,

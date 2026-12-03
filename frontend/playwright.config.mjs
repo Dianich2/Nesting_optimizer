@@ -9,7 +9,7 @@ if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('Inv
 
 export default defineConfig({
     testDir: './e2e',
-    testIgnore: 'docker.spec.mjs',
+    testIgnore: ['docker.spec.mjs', 'background-nesting.spec.mjs'],
     timeout: 90_000,
     expect: { timeout: 5_000 },
 

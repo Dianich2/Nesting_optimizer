@@ -59,13 +59,14 @@ const listProjectPatternsQuery = `
     		pp.project_id,
     		pp.source_pattern_id,
     		pp.name,
-    		ST_AsBinary(pp.geometry) AS geometry,
+			pp.geometry,
     		pp.created_at,
     		pp.updated_at,
 			COUNT(*) OVER() AS total
 		FROM project_patterns pp
 		INNER JOIN accessible_project p
 		    ON p.id = pp.project_id
+		WHERE ($5 = '' OR pp.id = $6 OR strpos(lower(pp.name), lower($5)) > 0)
 	),
 	paged AS (
 		SELECT 
@@ -96,7 +97,7 @@ const listProjectPatternsQuery = `
 		p.project_id,
 		p.source_pattern_id,
 		p.name,
-		p.geometry,
+		ST_AsBinary(p.geometry) AS geometry,
 		p.created_at,
 		p.updated_at,
 		COALESCE(p.total, m.total) AS total,

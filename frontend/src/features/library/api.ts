@@ -1,3 +1,4 @@
+import { collectionParams } from '../../shared/collections/query'
 import type { AuthContextValue } from '../auth/AuthContext'
 import type { LibraryListResponse } from './types'
 import type { CreateLibraryItemRequest, LibraryItem } from './types'
@@ -11,13 +12,12 @@ export function listLibraryItems(
     kind: LibraryKind,
     page = 1,
     pageSize = 20,
+    search = '',
+    signal?: AbortSignal,
 ): Promise<LibraryListResponse> {
-    const params = new URLSearchParams({
-        page: String(page),
-        page_size: String(pageSize),
-    })
+    const params = collectionParams(page, pageSize, search)
 
-    return request<LibraryListResponse>(`/${kind}?${params.toString()}`)
+    return request<LibraryListResponse>(`/${kind}?${params.toString()}`, { signal })
 }
 
 export function createLibraryItem(

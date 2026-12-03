@@ -8,6 +8,7 @@ import (
 	domaingeometry "server_nesting_optimizer/internal/domain/geometry"
 	domainsurface "server_nesting_optimizer/internal/domain/surface"
 	"server_nesting_optimizer/internal/geometry"
+	"server_nesting_optimizer/internal/usecase/listquery"
 	surfaceusecase "server_nesting_optimizer/internal/usecase/surface"
 	"time"
 )
@@ -135,6 +136,7 @@ func (r *SurfaceRepository) ListByUserID(
 	userID int64,
 	limit int,
 	offset int,
+	query listquery.Options,
 ) (surfaceusecase.SurfaceListResult, error) {
 	rows := make([]SurfaceListRow, 0)
 
@@ -145,6 +147,8 @@ func (r *SurfaceRepository) ListByUserID(
 		userID,
 		limit,
 		offset,
+		query.Search,
+		query.ID,
 	); err != nil {
 		return surfaceusecase.SurfaceListResult{}, fmt.Errorf(
 			"list surfaces by user id: %w",

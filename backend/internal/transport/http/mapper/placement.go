@@ -82,7 +82,8 @@ func ToListPlacementsResponse(
 	resp placementusecase.ListPlacementsOutput,
 ) dto.ListPlacementsResponse {
 	placements := dto.ListPlacementsResponse{
-		Items: make([]dto.ListPlacementsItemResponse, 0, len(resp.Items)),
+		LayoutVersion: resp.LayoutVersion,
+		Items:         make([]dto.ListPlacementsItemResponse, 0, len(resp.Items)),
 	}
 
 	for _, item := range resp.Items {

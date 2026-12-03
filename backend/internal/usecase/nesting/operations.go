@@ -51,7 +51,7 @@ func (uc *RunNestingUseCase) runCoordinated(ctx context.Context, input RunNestin
 		return output, apperror.Internal("encode nesting parameters", err)
 	}
 	token := uuid.New()
-	deadline := time.Now().Add(ExecutionTimeout)
+	deadline := time.Now().Add(jobLease)
 	if expires, ok := ctx.Deadline(); ok && expires.Before(deadline) {
 		deadline = expires
 	}
@@ -183,15 +183,27 @@ func (uc *RunNestingUseCase) awaitOperation(ctx context.Context, surfaceID int64
 func (uc *RunNestingUseCase) watchCancellation(parent context.Context, surfaceID int64, key, token uuid.UUID) (context.Context, func()) {
 	ctx, cancel := context.WithCancelCause(parent)
 	done := make(chan struct{})
+	renewer, canRenew := uc.Operations.(interface {
+		Renew(context.Context, int64, uuid.UUID, uuid.UUID, time.Duration) (bool, error)
+	})
 	go func() {
 		defer close(done)
 		ticker := time.NewTicker(100 * time.Millisecond)
 		defer ticker.Stop()
+		nextRenew := time.Now().Add(2 * time.Second)
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+				if canRenew && time.Now().After(nextRenew) {
+					active, err := renewer.Renew(ctx, surfaceID, key, token, jobLease)
+					if err != nil || !active {
+						cancel(interrupted())
+						return
+					}
+					nextRenew = time.Now().Add(2 * time.Second)
+				}
 				requested, err := uc.Operations.CancellationRequested(ctx, surfaceID, key, token)
 				if err != nil {
 					if ctx.Err() == nil {
@@ -231,10 +243,17 @@ func Fingerprint(input RunNestingInput) ([32]byte, error) {
 }
 
 type OperationStatus struct {
-	ResultExpired bool `json:",omitempty"`
-	Status        string
-	Result        *RunNestingOutput
-	Failure       *OperationFailure
+	Key                  uuid.UUID  `json:"-"`
+	Algorithm            string     `json:"-"`
+	RequestedCount       int        `json:"-"`
+	AcceptedAt           *time.Time `json:"-"`
+	ComputationStartedAt *time.Time `json:"-"`
+	FinishedAt           *time.Time `json:"-"`
+	Phase                string     `json:"-"`
+	ResultExpired        bool       `json:",omitempty"`
+	Status               string
+	Result               *RunNestingOutput
+	Failure              *OperationFailure
 }
 
 type OperationFailure struct {
@@ -244,6 +263,14 @@ type OperationFailure struct {
 }
 
 func (uc *RunNestingUseCase) GetOperation(ctx context.Context, userID, projectID, surfaceID int64, rawKey string) (OperationStatus, error) {
+	return uc.readOperation(ctx, userID, projectID, surfaceID, rawKey, false)
+}
+
+func (uc *RunNestingUseCase) GetCancellationStatus(ctx context.Context, userID, projectID, surfaceID int64, rawKey string) (OperationStatus, error) {
+	return uc.readOperation(ctx, userID, projectID, surfaceID, rawKey, true)
+}
+
+func (uc *RunNestingUseCase) readOperation(ctx context.Context, userID, projectID, surfaceID int64, rawKey string, includeExpired bool) (OperationStatus, error) {
 	key, err := parseOperationKey(rawKey)
 	if err != nil {
 		return OperationStatus{}, err
@@ -256,7 +283,7 @@ func (uc *RunNestingUseCase) GetOperation(ctx context.Context, userID, projectID
 		return OperationStatus{}, apperror.Internal("read nesting operation", err)
 	}
 	if saved != nil {
-		if saved.ResultExpired {
+		if saved.ResultExpired && !includeExpired {
 			return OperationStatus{}, resultExpired()
 		}
 		return *saved, nil

@@ -103,6 +103,8 @@ Browser helper TestBrowserAcceptanceAPI по умолчанию SKIP. Explicit `
 
 Контейнерный сценарий работает через nginx и настоящий API без test-only stats. Команды приведены в [документации Docker](docker.md), результаты последнего прогона и матрица проверок — в [отчёте финальной приёмки](final_acceptance_report.md).
 
+Для проверки фоновой очереди запустите тот же helper с `NESTING_E2E_BACKGROUND=1` на отдельной схеме и выполните `npm run test:e2e -- --config=playwright.background.config.mjs --workers=1 --retries=0 --trace=off`. В этом режиме helper запускает обычную очередь Go и управляемую задержку перед оптимизатором. Стандартная конфигурация сохраняет исторические тесты прямого HTTP-ответа и выполняется на helper без этого тестового флага. Контейнерная конфигурация проверяет новый контракт HTTP 202 на обычных runtime-образах.
+
 Новая матрица проверяет 1440/1366/390 и обе темы, SVG import/editor, manual Undo/Redo, сохранение раскладки для радиального лекала с проверкой числа вычислений, reload, историю и содержимое SVG/JSON. Дополнительно: реальный second-tab stale, confirmed через reload при недоступных placements. Исправлены HTML pattern логина и сохранение контекста при отказе initial placements read. Human UX, другие browser engines, настоящий touch и исходный пользовательский SVG остаются отдельной приёмкой.
 
 ## История этапов 11–13

@@ -43,6 +43,7 @@ const listProjectsQuery = `
 			COUNT(*) OVER() AS total
 		FROM projects
 		WHERE user_id = $1
+			AND ($4 = '' OR id = $5 OR strpos(lower(name), lower($4)) > 0)
 	),
 	paged AS (
 		SELECT 
@@ -54,7 +55,12 @@ const listProjectsQuery = `
 			updated_at,
 			total
 		FROM filtered
-		ORDER BY updated_at DESC, id DESC
+		ORDER BY CASE WHEN $6 = 'name' THEN lower(name) END NULLS LAST,
+		CASE WHEN $6 = '-name' THEN lower(name) END DESC NULLS LAST,
+		CASE WHEN $6 = 'created_at' THEN created_at END NULLS LAST,
+		CASE WHEN $6 = '-created_at' THEN created_at END DESC NULLS LAST,
+		CASE WHEN $6 = '' THEN updated_at END DESC NULLS LAST,
+		id DESC NULLS LAST
 		LIMIT $2
 		OFFSET $3
 	),
@@ -72,7 +78,11 @@ const listProjectsQuery = `
 		COALESCE(p.total, m.total) AS total
 	FROM meta m LEFT JOIN paged p ON TRUE
 	ORDER BY 
-		p.updated_at DESC NULLS LAST,
+		CASE WHEN $6 = 'name' THEN lower(p.name) END NULLS LAST,
+		CASE WHEN $6 = '-name' THEN lower(p.name) END DESC NULLS LAST,
+		CASE WHEN $6 = 'created_at' THEN p.created_at END NULLS LAST,
+		CASE WHEN $6 = '-created_at' THEN p.created_at END DESC NULLS LAST,
+		CASE WHEN $6 = '' THEN p.updated_at END DESC NULLS LAST,
 		p.id DESC NULLS LAST
 `
 

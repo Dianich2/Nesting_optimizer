@@ -93,12 +93,15 @@ func (r *NestingOperationRepository) expire(ctx context.Context, surfaceID int64
  ORDER BY lease_expires_at,project_surface_id,operation_key LIMIT $5 `+lock+`
  ), expired AS (
  UPDATE nesting_operations o SET state='failed',finished_at=clock_timestamp(),
- response='{"Status":"failed","Failure":{"Code":"nesting_timeout","Message":"nesting execution timed out"}}'
+ response=CASE WHEN o.snapshot_hash IS NOT NULL AND o.cancel_requested THEN
+ '{"Status":"failed","Failure":{"Code":"nesting_cancelled","Message":"nesting was cancelled"}}'::jsonb
+ WHEN o.snapshot_hash IS NOT NULL THEN '{"Status":"failed","Failure":{"Code":"nesting_interrupted","Message":"nesting worker lease was lost"}}'::jsonb ELSE '{"Status":"failed","Failure":{"Code":"nesting_timeout","Message":"nesting execution timed out"}}'::jsonb END
  FROM picked p WHERE o.project_surface_id=p.project_surface_id AND o.operation_key=p.operation_key
  AND o.state='running' AND o.lease_expires_at<=clock_timestamp()
- RETURNING o.project_surface_id,o.operation_key,o.finished_at
+ RETURNING o.project_surface_id,o.operation_key,o.finished_at,o.response
  ), history AS (
- UPDATE nesting_runs n SET status='timeout',finished_at=e.finished_at,error_code='nesting_timeout',error_message='nesting execution timed out'
+ UPDATE nesting_runs n SET status=CASE e.response->'Failure'->>'Code' WHEN 'nesting_timeout' THEN 'timeout' WHEN 'nesting_cancelled' THEN 'cancelled' ELSE 'failed' END,
+ finished_at=e.finished_at,error_code=e.response->'Failure'->>'Code',error_message=e.response->'Failure'->>'Message'
  FROM expired e WHERE n.project_surface_id=e.project_surface_id AND n.operation_key=e.operation_key AND n.status='running' RETURNING n.id
  ) SELECT count(*) FROM expired`, surfaceID, key, projectID, userID, limit, global)
 	return count, err
@@ -126,10 +129,19 @@ func (r *NestingOperationRepository) Find(ctx context.Context, surfaceID int64, 
 		return nil, nil, err
 	}
 	var row struct {
-		Hash     []byte `db:"request_hash"`
-		Response []byte `db:"response"`
+		Hash                 []byte         `db:"request_hash"`
+		Response             []byte         `db:"response"`
+		Algorithm            sql.NullString `db:"algorithm"`
+		Requested            sql.NullInt64  `db:"requested_count"`
+		Phase                sql.NullString `db:"status"`
+		AcceptedAt           *time.Time     `db:"started_at"`
+		ComputationStartedAt *time.Time     `db:"computation_started_at"`
+		FinishedAt           *time.Time     `db:"finished_at"`
 	}
-	err = r.db.GetContext(ctx, &row, `SELECT request_hash,response FROM nesting_operations WHERE project_surface_id=$1 AND operation_key=$2`, surfaceID, key)
+	err = r.db.GetContext(ctx, &row, `SELECT o.request_hash,o.response,h.algorithm,h.requested_count,h.status,h.started_at,
+	  h.computation_started_at, COALESCE(h.finished_at,o.finished_at) AS finished_at
+	  FROM nesting_operations o LEFT JOIN nesting_runs h USING(project_surface_id,operation_key)
+	  WHERE o.project_surface_id=$1 AND o.operation_key=$2`, surfaceID, key)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, nil
 	}
@@ -140,6 +152,9 @@ func (r *NestingOperationRepository) Find(ctx context.Context, surfaceID int64, 
 	if err = json.Unmarshal(row.Response, &output); err != nil {
 		return nil, nil, err
 	}
+	output.Key, output.Algorithm, output.RequestedCount = key, row.Algorithm.String, int(row.Requested.Int64)
+	output.AcceptedAt, output.ComputationStartedAt, output.FinishedAt = row.AcceptedAt, row.ComputationStartedAt, row.FinishedAt
+	output.Phase = row.Phase.String
 	return row.Hash, &output, nil
 }
 
@@ -163,6 +178,8 @@ func (r *NestingOperationRepository) Finish(ctx context.Context, surfaceID int64
 	var finalized bool
 	err = r.db.GetContext(ctx, &finalized, `WITH finalized AS (
  UPDATE nesting_operations SET state=$4,finished_at=clock_timestamp(),response=CASE
+ WHEN $4='failed' AND snapshot_hash IS NOT NULL AND cancel_requested THEN '{"Status":"failed","Failure":{"Code":"nesting_cancelled","Message":"nesting was cancelled"}}'::jsonb
+ WHEN $4='failed' AND lease_expires_at<=clock_timestamp() AND snapshot_hash IS NOT NULL THEN '{"Status":"failed","Failure":{"Code":"nesting_interrupted","Message":"nesting worker lease was lost"}}'::jsonb
  WHEN $4='failed' AND lease_expires_at<=clock_timestamp() THEN '{"Status":"failed","Failure":{"Code":"nesting_timeout","Message":"nesting execution timed out"}}'::jsonb
  WHEN $4='failed' AND cancel_requested THEN '{"Status":"failed","Failure":{"Code":"nesting_cancelled","Message":"nesting was cancelled"}}'::jsonb
  ELSE $5::jsonb END
@@ -176,6 +193,7 @@ func (r *NestingOperationRepository) Finish(ctx context.Context, surfaceID int64
  surface_area=CASE WHEN f.state='completed' THEN ($6::jsonb->>'SurfaceArea')::float8 END,
  placed_area=CASE WHEN f.state='completed' THEN ($6::jsonb->>'PlacedArea')::float8 END,
  utilization=CASE WHEN f.state='completed' THEN ($6::jsonb->>'Utilization')::float8 END,
+ quality=CASE WHEN f.state='completed' THEN f.response->'Result'->'Quality' END,
  duration_ms=CASE WHEN f.state='completed' THEN $7::bigint END,
  error_code=CASE WHEN f.state='failed' THEN f.response->'Failure'->>'Code' END,
  error_message=CASE WHEN f.state='failed' THEN f.response->'Failure'->>'Message' END
@@ -210,13 +228,26 @@ func (r *NestingOperationRepository) Finish(ctx context.Context, surfaceID int64
 }
 
 func (r *NestingOperationRepository) Cancel(ctx context.Context, surfaceID int64, key uuid.UUID) (bool, error) {
-	result, err := r.db.ExecContext(ctx, `UPDATE nesting_operations SET cancel_requested=TRUE WHERE project_surface_id=$1 AND operation_key=$2 AND state='running' AND lease_expires_at>clock_timestamp()`, surfaceID, key)
-	if err != nil {
-		return false, err
-	}
-	count, err := result.RowsAffected()
-	return count == 1, err
+	var changed bool
+	err := r.db.GetContext(ctx, &changed, `WITH marked AS (
+	  UPDATE nesting_operations SET cancel_requested=TRUE,
+	    state=CASE WHEN state='queued' THEN 'failed' ELSE state END,
+	    finished_at=CASE WHEN state='queued' THEN clock_timestamp() ELSE finished_at END,
+	    response=CASE WHEN state='queued'
+	      THEN '{"Status":"failed","Failure":{"Code":"nesting_cancelled","Message":"nesting was cancelled"}}'::jsonb
+	      ELSE response END
+	  WHERE project_surface_id=$1 AND operation_key=$2 AND
+	    (state='queued' OR (state='running' AND lease_expires_at>clock_timestamp()))
+	  RETURNING project_surface_id,operation_key,state,finished_at
+	), history AS (
+	  UPDATE nesting_runs h SET status='cancelled',finished_at=m.finished_at,
+	    error_code='nesting_cancelled',error_message='nesting was cancelled'
+	  FROM marked m WHERE h.project_surface_id=m.project_surface_id AND h.operation_key=m.operation_key
+	    AND m.state='failed' AND h.status='queued'
+	) SELECT EXISTS(SELECT 1 FROM marked)`, surfaceID, key)
+	return changed, err
 }
+
 func (r *NestingOperationRepository) CancellationRequested(ctx context.Context, surfaceID int64, key, token uuid.UUID) (bool, error) {
 	var active bool
 	err := r.db.GetContext(ctx, &active, `SELECT state='running' AND NOT cancel_requested AND lease_expires_at>clock_timestamp() FROM nesting_operations WHERE project_surface_id=$1 AND operation_key=$2 AND lease_token=$3`, surfaceID, key, token)

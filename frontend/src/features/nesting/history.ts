@@ -1,7 +1,11 @@
 import { ApiError } from '../../shared/api/http.ts'
 import { getApiErrorMessage } from '../../shared/api/errorMessages.ts'
 
+import type { LayoutQuality } from './api'
+
 export interface HistoryRun {
+    quality?: LayoutQuality | null
+    placed_area?: number | null
     id: number
     algorithm: string
     keep_existing: boolean
@@ -11,7 +15,7 @@ export interface HistoryRun {
     duration_ms: number | null
     created_at: string
     operation_key: string | null
-    status: 'running' | 'completed' | 'cancelled' | 'timeout' | 'failed'
+    status: 'queued' | 'running' | 'completed' | 'cancelled' | 'timeout' | 'failed'
     started_at: string | null
     finished_at: string | null
     error_code: string | null
@@ -22,6 +26,7 @@ export interface HistoryPage {
     has_next: boolean
 }
 export const historyStatuses: Record<HistoryRun['status'], string> = {
+    queued: 'В очереди',
     running: 'Выполняется',
     completed: 'Успешно',
     cancelled: 'Отменено',
@@ -44,7 +49,7 @@ export function historyElapsed(run: Pick<HistoryRun, 'started_at' | 'finished_at
     return Number.isFinite(elapsed) && elapsed >= 0 ? historyNumber(elapsed, 0.001, ' с') : '—'
 }
 export function historyFailure(run: Pick<HistoryRun, 'status' | 'error_code'>) {
-    if (run.status === 'running' || run.status === 'completed') return ''
+    if (run.status === 'queued' || run.status === 'running' || run.status === 'completed') return ''
     // Only local messages are shown. Persisted text may come from an older API.
     const known = [
         'nesting_cancelled',
@@ -87,7 +92,7 @@ export function pollHistory(
                 const page = await load(controller.signal)
                 if (!active) return
                 failures = 0
-                running = page.items.some((run) => run.status === 'running')
+                running = page.items.some((run) => run.status === 'running' || run.status === 'queued')
                 publish(page)
             } catch (error) {
                 if (!active) return

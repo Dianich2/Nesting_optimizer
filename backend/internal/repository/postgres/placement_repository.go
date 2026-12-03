@@ -360,3 +360,12 @@ func (r *PlacementRepository) DeleteByProjectSurface(
 
 	return nil
 }
+
+func (r *PlacementRepository) HasActiveNesting(ctx context.Context, surfaceID int64) (bool, error) {
+	var active bool
+	err := r.db.GetContext(ctx, &active, `SELECT EXISTS (
+		SELECT 1 FROM nesting_operations WHERE project_surface_id=$1
+			AND (state='queued' OR (state='running' AND (lease_expires_at IS NULL OR lease_expires_at>clock_timestamp())))
+	)`, surfaceID)
+	return active, err
+}

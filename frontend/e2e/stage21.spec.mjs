@@ -153,9 +153,8 @@ test('stage21 cancel and pattern switch never POST', async ({ page }) => {
     await page.getByRole('button', { name: 'Отменить добавление', exact: true }).click()
     await expect(controls).toHaveCount(0)
     await first.click()
-    await page
-        .getByRole('combobox', { name: 'Поверхность', exact: true })
-        .selectOption(String(another.id))
+    await page.getByRole('button', { name: 'Поверхность', exact: true }).click()
+    await page.getByRole('button', { name: `Открыть поверхность №${another.id}`, exact: true }).click()
     await expect(controls).toHaveCount(0)
     await expect(canvas).toBeVisible()
     expect(posts).toBe(0)

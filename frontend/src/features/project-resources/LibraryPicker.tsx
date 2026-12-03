@@ -1,8 +1,11 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useAuth } from '../auth/useAuth'
 import { listLibraryItems } from '../library/api'
 import type { LibraryKind } from '../library/api'
-import type { LibraryListResponse } from '../library/types'
+import { useRemoteCollection } from '../../shared/collections/useRemoteCollection'
+import { CollectionPager, CollectionSearch } from '../../shared/collections/CollectionControls'
+import type { CollectionQuery } from '../../shared/collections/query'
+import { GeometryPreview } from '../../shared/geometry/GeometryPreview'
 import { getApiErrorMessage } from '../../shared/api/errorMessages'
 import { createProjectResource } from './api'
 import '../projects/ProjectDialog.css'
@@ -19,11 +22,12 @@ export function LibraryPicker({ projectId, kind, onClose, onAdded }: Props) {
     const dialog = useRef<HTMLDialogElement>(null)
     const pending = useRef(false)
     const mounted = useRef(false)
-    const [page, setPage] = useState(1)
-    const [data, setData] = useState<LibraryListResponse | null>(null)
+    const load = useCallback(({ page, size, search }: CollectionQuery, signal: AbortSignal) =>
+        listLibraryItems(authorizedRequest, kind, page, size, search, signal), [authorizedRequest, kind])
+    const collection = useRemoteCollection(load)
+    const { data, loading, error: loadError } = collection
     const [error, setError] = useState<string | null>(null)
     const [busy, setBusy] = useState(false)
-    const [reload, setReload] = useState(0)
     const [scale, setScale] = useState('1')
     const [message, setMessage] = useState('')
     useEffect(() => {
@@ -33,23 +37,6 @@ export function LibraryPicker({ projectId, kind, onClose, onAdded }: Props) {
             mounted.current = false
         }
     }, [])
-    useEffect(() => {
-        let active = true
-        listLibraryItems(authorizedRequest, kind, page, 20)
-            .then((result) => {
-                if (active) {
-                    setData(result)
-                    setError(null)
-                }
-            })
-            .catch((caught) => {
-                if (active) setError(getApiErrorMessage(caught))
-            })
-        return () => {
-            active = false
-        }
-    }, [authorizedRequest, kind, page, reload])
-
     async function add(id: number, name: string) {
         if (pending.current) return
         const value = Number(scale)
@@ -100,34 +87,29 @@ export function LibraryPicker({ projectId, kind, onClose, onAdded }: Props) {
                         onChange={(event) => setScale(event.target.value)}
                     />
                 </label>
-                {error && (
+                <CollectionSearch label="Поиск в библиотеке" value={collection.search}
+                    onChange={collection.setSearch} disabled={busy} />
+                {error && <p role="alert">{error}</p>}
+                {loadError && !loading && (
                     <div role="alert">
-                        <p>{error}</p>
-                        <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => {
-                                setData(null)
-                                setError(null)
-                                setMessage('')
-                                setReload(reload + 1)
-                            }}
-                        >
+                        <p>{loadError}</p>
+                        <button type="button" disabled={busy} onClick={collection.refresh}>
                             Повторить загрузку
                         </button>
                     </div>
                 )}
                 {message && <p role="status">{message}</p>}
-                {!data && !error && <p role="status">Загружаем библиотеку…</p>}
-                {data && (
+                {loading && <p role="status">Загружаем библиотеку…</p>}
+                {data && !loading && !loadError && (
                     <>
-                        {data.items.length === 0 && <p>Библиотека пуста.</p>}
+                        {data.items.length === 0 && <p>{collection.search.trim() ? 'Ничего не найдено.' : 'Библиотека пуста.'}</p>}
                         <ul className="project-resource-list">
                             {data.items.map((item) => (
                                 <li key={item.id} className="project-resource-item">
                                     <span>
                                         {item.name} · № {item.id}
                                     </span>
+                                    <GeometryPreview item={item} kind={kind === 'surfaces' ? 'surface' : 'pattern'} />
                                     <button
                                         type="button"
                                         className="projects-button"
@@ -139,36 +121,9 @@ export function LibraryPicker({ projectId, kind, onClose, onAdded }: Props) {
                                 </li>
                             ))}
                         </ul>
-                        {data.total_pages > 1 && (
-                            <nav aria-label="Страницы библиотеки">
-                                <button
-                                    type="button"
-                                    disabled={busy || page <= 1}
-                                    onClick={() => {
-                                        setData(null)
-                                        setError(null)
-                                        setPage(page - 1)
-                                    }}
-                                >
-                                    Назад
-                                </button>
-                                <span>
-                                    {' '}
-                                    {data.page} / {data.total_pages}{' '}
-                                </span>
-                                <button
-                                    type="button"
-                                    disabled={busy || page >= data.total_pages}
-                                    onClick={() => {
-                                        setData(null)
-                                        setError(null)
-                                        setPage(page + 1)
-                                    }}
-                                >
-                                    Далее
-                                </button>
-                            </nav>
-                        )}
+                        <CollectionPager label="Страницы библиотеки" page={collection.page}
+                        size={collection.size} total={data.total} onPage={collection.setPage}
+                        onSize={collection.changeSize} disabled={busy} />
                     </>
                 )}
                 <button

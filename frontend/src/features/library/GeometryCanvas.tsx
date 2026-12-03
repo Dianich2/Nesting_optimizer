@@ -15,6 +15,7 @@ interface Props {
     selectedVertex: number | null
     adding: boolean
     panMode: boolean
+    panning: boolean
     showGrid: boolean
     gridStep: number
     canvasProps: ComponentPropsWithRef<'svg'>
@@ -28,6 +29,7 @@ export function GeometryCanvas({
     selectedVertex,
     adding,
     panMode,
+    panning,
     showGrid,
     gridStep,
     canvasProps,
@@ -42,7 +44,7 @@ export function GeometryCanvas({
     return (
         <svg
             {...canvasProps}
-            className={`geometry-preview ${panMode ? 'geometry-preview-pan' : adding ? 'geometry-preview-clickable' : ''}`}
+            className={`geometry-preview ${panning ? 'canvas-panning' : panMode ? 'canvas-pan' : adding ? 'geometry-preview-clickable' : ''}`}
             viewBox={`${visibleView.x} ${visibleView.y} ${visibleView.width} ${visibleView.height}`}
             preserveAspectRatio="xMidYMid meet"
             role="img"

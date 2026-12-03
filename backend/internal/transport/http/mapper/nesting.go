@@ -59,9 +59,15 @@ func ToRunNestingResponse(
 		})
 	}
 
+	var computationMS *int64
+	if output.Quality != nil {
+		computationMS = &output.ComputationMS
+	}
 	return dto.RunNestingResponse{
-		Placements: placements,
-		Unplaced:   unplaced,
+		Quality:       output.Quality,
+		ComputationMS: computationMS,
+		Placements:    placements,
+		Unplaced:      unplaced,
 		Metrics: dto.RunNestingMetricsResponse{
 			RequestedCount: output.Metrics.RequestedCount,
 			PlacedCount:    output.Metrics.PlacedCount,

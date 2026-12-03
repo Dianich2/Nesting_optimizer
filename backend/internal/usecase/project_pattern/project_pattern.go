@@ -3,6 +3,7 @@ package projectpattern
 import (
 	"server_nesting_optimizer/internal/domain/geometry"
 	domainprojectpattern "server_nesting_optimizer/internal/domain/project_pattern"
+	"server_nesting_optimizer/internal/usecase/listquery"
 	"time"
 )
 
@@ -40,6 +41,7 @@ type GetProjectPatternByIDOutput struct {
 }
 
 type ListProjectPatternsInput struct {
+	Query     listquery.Options
 	UserID    int64
 	ProjectID int64
 	Page      int

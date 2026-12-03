@@ -8,6 +8,7 @@ import (
 	domaingeometry "server_nesting_optimizer/internal/domain/geometry"
 	domainpattern "server_nesting_optimizer/internal/domain/pattern"
 	"server_nesting_optimizer/internal/geometry"
+	"server_nesting_optimizer/internal/usecase/listquery"
 	patternusecase "server_nesting_optimizer/internal/usecase/pattern"
 	"time"
 )
@@ -135,6 +136,7 @@ func (r *PatternRepository) ListByUserID(
 	userID int64,
 	limit int,
 	offset int,
+	query listquery.Options,
 ) (patternusecase.PatternListResult, error) {
 	rows := make([]PatternListRow, 0)
 
@@ -145,6 +147,8 @@ func (r *PatternRepository) ListByUserID(
 		userID,
 		limit,
 		offset,
+		query.Search,
+		query.ID,
 	); err != nil {
 		return patternusecase.PatternListResult{}, fmt.Errorf(
 			"list patterns by user id: %w",

@@ -4,14 +4,19 @@ import type { PolygonGeometry } from '../project-resources/types'
 export function polygonDimensions(polygon: PolygonGeometry) {
     const points = polygon.exterior.points
     if (points.length === 0) return { width: 0, height: 0 }
+    const bounds = polygonBounds(polygon)
+    return { width: bounds.maxX - bounds.minX, height: bounds.maxY - bounds.minY }
+}
+
+function polygonBounds(polygon: PolygonGeometry) {
     let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity
-    for (const point of points) {
+    for (const point of polygon.exterior.points) {
         minX = Math.min(minX, point.x)
         maxX = Math.max(maxX, point.x)
         minY = Math.min(minY, point.y)
         maxY = Math.max(maxY, point.y)
     }
-    return { width: maxX - minX, height: maxY - minY }
+    return { minX, maxX, minY, maxY }
 }
 
 export function polygonPath(polygon: PolygonGeometry): string {
@@ -48,6 +53,17 @@ export function layoutMetrics(
     const counts: Record<number, number> = {}
     for (const item of placements)
         counts[item.project_pattern_id] = (counts[item.project_pattern_id] ?? 0) + 1
+    const bounds = polygonBounds(surface)
+    let maxX = bounds.minX, maxY = bounds.minY
+    for (const item of placements) {
+        const placed = polygonBounds(item.geometry)
+        maxX = Math.max(maxX, placed.maxX)
+        maxY = Math.max(maxY, placed.maxY)
+    }
+    const used_width = placements.length ? maxX - bounds.minX : 0
+    const used_height = placements.length ? maxY - bounds.minY : 0
+    const used_area = used_width * used_height
+    const packing_density = used_area > 0 ? placedArea / used_area : null
     const utilization = surfaceArea > 0 ? Math.min(1, Math.max(0, placedArea / surfaceArea)) : 0
     return {
         outerArea,
@@ -57,5 +73,6 @@ export function layoutMetrics(
         freeArea: Math.max(0, surfaceArea - placedArea),
         utilization,
         counts,
+        used_width, used_height, used_area, packing_density,
     }
 }

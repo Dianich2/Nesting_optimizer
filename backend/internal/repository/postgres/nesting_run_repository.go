@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -24,24 +25,26 @@ func NewNestingRunRepository(
 }
 
 type NestingRunRow struct {
-	OperationKey     *uuid.UUID `db:"operation_key"`
-	Status           string     `db:"status"`
-	StartedAt        *time.Time `db:"started_at"`
-	FinishedAt       *time.Time `db:"finished_at"`
-	ErrorCode        *string    `db:"error_code"`
-	ErrorMessage     *string    `db:"error_message"`
-	Parameters       []byte     `db:"parameters"`
-	ID               int64      `db:"id"`
-	ProjectSurfaceID int64      `db:"project_surface_id"`
-	Algorithm        string     `db:"algorithm"`
-	KeepExisting     bool       `db:"keep_existing"`
-	RequestedCount   int        `db:"requested_count"`
-	PlacedCount      *int       `db:"placed_count"`
-	SurfaceArea      *float64   `db:"surface_area"`
-	PlacedArea       *float64   `db:"placed_area"`
-	Utilization      *float64   `db:"utilization"`
-	DurationMS       *int64     `db:"duration_ms"`
-	CreatedAt        time.Time  `db:"created_at"`
+	ComputationStartedAt *time.Time `db:"computation_started_at"`
+	Quality              []byte     `db:"quality"`
+	OperationKey         *uuid.UUID `db:"operation_key"`
+	Status               string     `db:"status"`
+	StartedAt            *time.Time `db:"started_at"`
+	FinishedAt           *time.Time `db:"finished_at"`
+	ErrorCode            *string    `db:"error_code"`
+	ErrorMessage         *string    `db:"error_message"`
+	Parameters           []byte     `db:"parameters"`
+	ID                   int64      `db:"id"`
+	ProjectSurfaceID     int64      `db:"project_surface_id"`
+	Algorithm            string     `db:"algorithm"`
+	KeepExisting         bool       `db:"keep_existing"`
+	RequestedCount       int        `db:"requested_count"`
+	PlacedCount          *int       `db:"placed_count"`
+	SurfaceArea          *float64   `db:"surface_area"`
+	PlacedArea           *float64   `db:"placed_area"`
+	Utilization          *float64   `db:"utilization"`
+	DurationMS           *int64     `db:"duration_ms"`
+	CreatedAt            time.Time  `db:"created_at"`
 }
 
 func (r *NestingRunRepository) Create(
@@ -55,6 +58,10 @@ func (r *NestingRunRepository) Create(
 		durationMS = &value
 	}
 
+	quality, err := json.Marshal(input.Quality)
+	if err != nil {
+		return nestingrun.NestingRun{}, err
+	}
 	if err := r.db.GetContext(
 		ctx,
 		&row,
@@ -69,6 +76,7 @@ func (r *NestingRunRepository) Create(
 		input.Utilization,
 		durationMS,
 		string(input.Parameters),
+		string(quality),
 	); err != nil {
 		return nestingrun.NestingRun{}, fmt.Errorf(
 			"create nesting run: %w",
@@ -76,37 +84,45 @@ func (r *NestingRunRepository) Create(
 		)
 	}
 
-	return nestingRunRowToDomain(row), nil
+	return nestingRunRowToDomain(row)
 }
 
 func nestingRunRowToDomain(
 	row NestingRunRow,
-) nestingrun.NestingRun {
+) (nestingrun.NestingRun, error) {
+	var quality *nesting.RunQuality
+	if len(row.Quality) != 0 {
+		if err := json.Unmarshal(row.Quality, &quality); err != nil {
+			return nestingrun.NestingRun{}, err
+		}
+	}
 	var duration *time.Duration
 	if row.DurationMS != nil {
 		value := time.Duration(*row.DurationMS) * time.Millisecond
 		duration = &value
 	}
 	return nestingrun.NestingRun{
-		OperationKey:     row.OperationKey,
-		Status:           row.Status,
-		StartedAt:        row.StartedAt,
-		FinishedAt:       row.FinishedAt,
-		ErrorCode:        row.ErrorCode,
-		ErrorMessage:     row.ErrorMessage,
-		Parameters:       row.Parameters,
-		ID:               row.ID,
-		ProjectSurfaceID: row.ProjectSurfaceID,
-		Algorithm:        nesting.Algorithm(row.Algorithm),
-		KeepExisting:     row.KeepExisting,
-		RequestedCount:   row.RequestedCount,
-		PlacedCount:      row.PlacedCount,
-		SurfaceArea:      row.SurfaceArea,
-		PlacedArea:       row.PlacedArea,
-		Utilization:      row.Utilization,
-		Duration:         duration,
-		CreatedAt:        row.CreatedAt,
-	}
+		Quality:              quality,
+		ComputationStartedAt: row.ComputationStartedAt,
+		OperationKey:         row.OperationKey,
+		Status:               row.Status,
+		StartedAt:            row.StartedAt,
+		FinishedAt:           row.FinishedAt,
+		ErrorCode:            row.ErrorCode,
+		ErrorMessage:         row.ErrorMessage,
+		Parameters:           row.Parameters,
+		ID:                   row.ID,
+		ProjectSurfaceID:     row.ProjectSurfaceID,
+		Algorithm:            nesting.Algorithm(row.Algorithm),
+		KeepExisting:         row.KeepExisting,
+		RequestedCount:       row.RequestedCount,
+		PlacedCount:          row.PlacedCount,
+		SurfaceArea:          row.SurfaceArea,
+		PlacedArea:           row.PlacedArea,
+		Utilization:          row.Utilization,
+		Duration:             duration,
+		CreatedAt:            row.CreatedAt,
+	}, nil
 }
 
 func (r *NestingRunRepository) List(ctx context.Context, userID, projectID, surfaceID int64, limit, offset int) ([]nestingrun.NestingRun, error) {
@@ -119,7 +135,7 @@ func (r *NestingRunRepository) List(ctx context.Context, userID, projectID, surf
 	err := r.db.SelectContext(ctx, &rows, `
  SELECT n.id,n.project_surface_id,n.algorithm,n.keep_existing,n.requested_count,n.placed_count,
         n.surface_area,n.placed_area,n.utilization,n.duration_ms,n.created_at,n.parameters,
-        n.operation_key,n.status,n.started_at,n.finished_at,n.error_code,n.error_message
+        n.operation_key,n.status,n.started_at,n.finished_at,n.error_code,n.error_message,n.quality,n.computation_started_at
  FROM nesting_runs n
  JOIN project_surfaces s ON s.id=n.project_surface_id
  JOIN projects p ON p.id=s.project_id
@@ -130,7 +146,11 @@ func (r *NestingRunRepository) List(ctx context.Context, userID, projectID, surf
 	}
 	result := make([]nestingrun.NestingRun, 0, len(rows))
 	for _, row := range rows {
-		result = append(result, nestingRunRowToDomain(row))
+		run, err := nestingRunRowToDomain(row)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, run)
 	}
 	return result, nil
 }

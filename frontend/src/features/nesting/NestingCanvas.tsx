@@ -1,5 +1,6 @@
 import { draftGhostTransform } from './placementDraft'
 import { useWheelZoom } from '../../shared/geometry/useWheelZoom'
+import { CanvasCoordinates } from '../../shared/geometry/CanvasCoordinates'
 import type { PlacementPose } from './placementHistory'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { PointerEvent, ReactNode } from 'react'
@@ -56,7 +57,7 @@ export function NestingCanvas({
     const svg = useRef<SVGSVGElement>(null)
     const gridId = useId()
     const [view, setView] = useState(() => fitDrawingView(surface))
-    const [aspect, setAspect] = useState(1)
+    const [size, setSize] = useState({ width: 0, height: 0 })
     const fitted = useRef(false)
     const [cursor, setCursor] = useState<{ x: number; y: number } | null>(null)
     const ghost = useMemo(() => {
@@ -70,6 +71,7 @@ export function NestingCanvas({
         }
     }, [draftPattern])
     const [pan, setPan] = useState(false)
+    const [panning, setPanning] = useState(false)
     const [grid, setGrid] = useState(true)
     const [snap, setSnap] = useState(false)
     const [step, setStep] = useState(10)
@@ -90,11 +92,36 @@ export function NestingCanvas({
         initialAngle?: number
         scale: number
     } | null>(null)
+    const aspect = size.height > 0 ? size.width / size.height : 1
     const visible = resizeView(view, aspect)
     useWheelZoom(svg, visible, setView, () => !drag.current)
     const selection = placements.find((item) => item.id === selected)
+    const placementPaths = useMemo(() => placements.map((item) => polygonPath(item.geometry)), [placements])
+    const surfacePath = useMemo(() => polygonPath(surface), [surface])
+    const selectionMarks = useMemo(() => {
+        if (!selection || size.width <= 0) return ''
+        const points = selection.geometry.exterior.points
+        if (!points.length) return ''
+        const left = Math.min(...points.map(({ x }) => x))
+        const right = Math.max(...points.map(({ x }) => x))
+        const top = Math.min(...points.map(({ y }) => y))
+        const bottom = Math.max(...points.map(({ y }) => y))
+        const step = visible.width / size.width
+        return [
+            [left, top, 1, 1], [right, top, -1, 1],
+            [left, bottom, 1, -1], [right, bottom, -1, -1],
+        ].map(([x, y, dx, dy]) => {
+            const startX = x - dx * 5 * step
+            const startY = y - dy * 5 * step
+            return `M ${startX} ${startY + dy * 7 * step} V ${startY} H ${startX + dx * 7 * step}`
+        }).join(' ')
+    }, [selection, size.width, visible.width])
     const fit = fitDrawingView(surface, aspect)
     const ghostPosition = cursor ?? { x: visible.x + visible.width / 2, y: visible.y + visible.height / 2 }
+    const showGhost = adding && !pan && !busy && ghost
+    const ghostIssue = showGhost && draftPatternId && validatePose?.(-1, {
+        project_pattern_id: draftPatternId, x: ghostPosition.x, y: ghostPosition.y, rotation: draftRotation,
+    })
     function snapped(x: number, y: number) {
         return { x: snapCoordinate(x, step, snap), y: snapCoordinate(y, step, snap) }
     }
@@ -105,7 +132,7 @@ export function NestingCanvas({
             const { width, height } = entry.contentRect
             if (width <= 0 || height <= 0) return
             const next = width / height
-            setAspect(next)
+            setSize({ width, height })
             if (!fitted.current) {
                 fitted.current = true
                 setView(fitDrawingView(surface, next))
@@ -126,6 +153,7 @@ export function NestingCanvas({
                 scale: visible.width / event.currentTarget.getBoundingClientRect().width,
             }
             event.currentTarget.setPointerCapture(event.pointerId)
+            setPanning(true)
             return
         }
         if (busy) return
@@ -183,6 +211,7 @@ export function NestingCanvas({
         if (!current || current.pointer !== event.pointerId) return
         drag.current = null
         setPreview(null)
+        if (!current.item) setPanning(false)
         if (current?.item && !cancelled) {
             const dx = (event.clientX - current.x) * current.scale
             const dy = (event.clientY - current.y) * current.scale
@@ -278,6 +307,7 @@ export function NestingCanvas({
             </div>
             <svg
                 ref={svg}
+                className={panning ? 'canvas-panning' : pan ? 'canvas-pan' : undefined}
                 viewBox={`${visible.x} ${visible.y} ${visible.width} ${visible.height}`}
                 aria-label="Рабочая поверхность раскроя"
                 tabIndex={0}
@@ -289,11 +319,7 @@ export function NestingCanvas({
                 }}
                 onPointerUp={(event) => stop(event)}
                 onPointerCancel={(event) => stop(event, true)}
-                onLostPointerCapture={(event) => {
-                    if (drag.current?.pointer !== event.pointerId) return
-                    drag.current = null
-                    setPreview(null)
-                }}
+                onLostPointerCapture={(event) => stop(event, true)}
             >
                 <defs>
                     <pattern id={gridId} width={step} height={step} patternUnits="userSpaceOnUse">
@@ -315,17 +341,18 @@ export function NestingCanvas({
                 />
                 <path
                     className="nesting-surface-outline"
-                    d={polygonPath(surface)}
+                    d={surfacePath}
                     fill="var(--color-bg-secondary, #64748b)"
                     fillOpacity="0.3"
                     stroke="currentColor"
                     fillRule="evenodd"
                     strokeWidth={visible.width / 800}
                 />
-                {placements.map((item) => (
+                {placements.map((item, index) => (
                         <path
                             key={item.id}
-                            d={polygonPath(item.geometry)}
+                            className="nesting-placement-shape"
+                            d={placementPaths[index]}
                             transform={
                                 preview?.id === item.id
                                     ? preview.rotation !== undefined
@@ -341,7 +368,8 @@ export function NestingCanvas({
                             fillRule="evenodd"
                             stroke={preview?.id === item.id && preview.issue || manualDraftId === item.id && manualDraftIssue
                                 ? '#dc2626' : selected === item.id ? '#e9434b' : 'currentColor'}
-                            strokeWidth={visible.width / 600}
+                            strokeWidth={selected === item.id ? 1.5 : 1}
+                            vectorEffect="non-scaling-stroke"
                             tabIndex={busy ? -1 : 0}
                             role="button"
                             aria-label={`Размещение №${item.id}`}
@@ -380,18 +408,26 @@ export function NestingCanvas({
                             }}
                         />
                     ))}
-                {adding && !pan && !busy && ghost && (
+                {!busy && !pan && !adding && !preview && selectionMarks && (
+                    <path
+                        className="nesting-selection-marks"
+                        d={selectionMarks}
+                        fill="none"
+                        stroke="var(--color-accent)"
+                        strokeWidth="1.5"
+                        vectorEffect="non-scaling-stroke"
+                        pointerEvents="none"
+                        aria-hidden="true"
+                    />
+                )}
+                {showGhost && (
                     <path
                         d={ghost.path}
                         transform={draftGhostTransform(ghost, ghostPosition, draftRotation)}
                         data-placement-ghost="true"
-                        fill={draftPatternId && validatePose?.(-1, {
-                            project_pattern_id: draftPatternId, x: ghostPosition.x, y: ghostPosition.y, rotation: draftRotation,
-                        }) ? '#dc2626' : '#6da5ee'}
+                        fill={ghostIssue ? '#dc2626' : '#6da5ee'}
                         fillOpacity="0.35"
-                        stroke={draftPatternId && validatePose?.(-1, {
-                            project_pattern_id: draftPatternId, x: ghostPosition.x, y: ghostPosition.y, rotation: draftRotation,
-                        }) ? '#dc2626' : '#4089d6'}
+                        stroke={ghostIssue ? '#dc2626' : '#4089d6'}
                         strokeDasharray="4 3"
                         strokeWidth="2"
                         vectorEffect="non-scaling-stroke"
@@ -408,6 +444,7 @@ export function NestingCanvas({
                         strokeWidth={visible.width / 600}
                         aria-label="Ручка поворота"
                         onPointerDown={(event) => {
+                            if (event.button === 1) return
                             event.stopPropagation()
                             if (
                                 busy ||
@@ -436,6 +473,7 @@ export function NestingCanvas({
                     </circle>
                 )}
             </svg>
+            <CanvasCoordinates canvas={svg} />
             {(manualDraftId !== null || preview?.issue) && (
                 <div className={preview?.issue || manualDraftIssue
                     ? 'nesting-manual-feedback nesting-manual-feedback-invalid'

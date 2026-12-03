@@ -4,6 +4,7 @@ import (
 	"context"
 	domaingeometry "server_nesting_optimizer/internal/domain/geometry"
 	domainpattern "server_nesting_optimizer/internal/domain/pattern"
+	"server_nesting_optimizer/internal/usecase/listquery"
 )
 
 type PatternRepository interface {
@@ -23,6 +24,7 @@ type PatternRepository interface {
 		userID int64,
 		limit int,
 		offset int,
+		query listquery.Options,
 	) (PatternListResult, error)
 
 	Update(

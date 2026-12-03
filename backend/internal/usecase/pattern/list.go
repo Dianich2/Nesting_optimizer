@@ -40,6 +40,7 @@ func (uc *ListPatternsUseCase) Execute(
 		input.UserID,
 		input.PageSize,
 		(input.Page-1)*input.PageSize,
+		input.Query,
 	)
 	if err != nil {
 		return ListPatternsOutput{}, apperror.Internal(

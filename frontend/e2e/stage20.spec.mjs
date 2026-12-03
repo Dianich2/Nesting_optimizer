@@ -128,11 +128,13 @@ test('retired save recovery checks SQL status and cannot send a write', async ({
     }
     const browserWrites = []
     const statusRequests = []
+    const activeReads = []
     page.on('request', (r) => {
         const path = new URL(r.url()).pathname
         if (!path.startsWith(`/api/v1${d.base}/nesting`)) return
         if (r.method() !== 'GET') browserWrites.push(r.method())
-        if (path.includes('/operations/')) statusRequests.push(path)
+        if (path.endsWith('/operations/active')) activeReads.push(path)
+        else if (path.includes('/operations/')) statusRequests.push(path)
     })
     const remember = (record) =>
         page.evaluate(
@@ -163,6 +165,7 @@ test('retired save recovery checks SQL status and cannot send a write', async ({
     expect(statusRequests.slice(1)).toEqual(
         Array(2).fill(`/api/v1${d.base}/nesting/operations/${unknownKey}`),
     )
+    expect(activeReads.length).toBeGreaterThanOrEqual(2)
     expect(browserWrites).toEqual([])
     expect(await sqlStats(page, d.surface.id)).toEqual(before)
 })

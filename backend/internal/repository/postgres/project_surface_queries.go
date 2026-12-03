@@ -59,13 +59,14 @@ const listProjectSurfacesQuery = `
     		ps.project_id,
     		ps.source_surface_id,
     		ps.name,
-    		ST_AsBinary(ps.geometry) AS geometry,
+			ps.geometry,
     		ps.created_at,
     		ps.updated_at,
 			COUNT(*) OVER() AS total
 		FROM project_surfaces ps
 		INNER JOIN accessible_project p
 		    ON p.id = ps.project_id
+		WHERE ($5 = '' OR ps.id = $6 OR strpos(lower(ps.name), lower($5)) > 0)
 	),
 	paged AS (
 		SELECT 
@@ -96,7 +97,7 @@ const listProjectSurfacesQuery = `
 		p.project_id,
 		p.source_surface_id,
 		p.name,
-		p.geometry,
+		ST_AsBinary(p.geometry) AS geometry,
 		p.created_at,
 		p.updated_at,
 		COALESCE(p.total, m.total) AS total,

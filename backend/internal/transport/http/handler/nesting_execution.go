@@ -4,15 +4,12 @@ import (
 	"context"
 	"errors"
 	httperror "server_nesting_optimizer/internal/transport/http/errors"
-	nestingusecase "server_nesting_optimizer/internal/usecase/nesting"
 	"server_nesting_optimizer/pkg/apperror"
 	"sync"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/google/uuid"
 )
-
-const nestingDeadline = nestingusecase.ExecutionTimeout
 
 type nestingExecution struct {
 	userID, projectID, surfaceID int64
@@ -32,7 +29,7 @@ type nestingExecutions struct {
 
 func (executions *nestingExecutions) begin(parent context.Context, key nestingExecution) (context.Context, func()) {
 	if key.key == "" {
-		return context.WithTimeout(context.WithoutCancel(parent), nestingDeadline)
+		return context.WithCancel(context.WithoutCancel(parent))
 	}
 	executions.mu.Lock()
 	defer executions.mu.Unlock()
@@ -41,7 +38,7 @@ func (executions *nestingExecutions) begin(parent context.Context, key nestingEx
 	}
 	job := executions.active[key]
 	if job == nil {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), nestingDeadline)
+		ctx, cancel := context.WithCancel(context.WithoutCancel(parent))
 		job = &activeNesting{context: ctx, cancel: cancel}
 		executions.active[key] = job
 	}
@@ -107,7 +104,7 @@ func validateNestingOperationKind(c fiber.Ctx) error {
 // @Param project_surface_id path int true "Project surface ID"
 // @Param kind query string false "Operation type (default: save)" Enums(save)
 // @Param operation_key path string true "Execution UUID"
-// @Success 204
+// @Success 200 {object} dto.NestingOperationResponse
 // @Failure 400 {object} httperror.ErrorResponse
 // @Failure 404
 // @Security BearerAuth
@@ -135,6 +132,16 @@ func (h *NestingHandler) Cancel(c fiber.Ctx) error {
 	cancelled, err := h.runNestingUseCase.CancelOperation(c.Context(), userID, projectID, surfaceID, key)
 	if err != nil {
 		return httperror.Handle(c, err)
+	}
+	if h.runNestingUseCase.Background != nil {
+		status, err := h.runNestingUseCase.GetCancellationStatus(c.Context(), userID, projectID, surfaceID, key)
+		if err != nil {
+			return httperror.Handle(c, err)
+		}
+		if status.Status == "unknown" {
+			return c.Status(404).JSON(httperror.NewErrorResponse("nesting_not_running", "nesting operation not found", nil))
+		}
+		return c.JSON(operationResponse(status))
 	}
 	if !cancelled {
 		return c.Status(404).JSON(httperror.NewErrorResponse("nesting_not_running", "nesting is not running", nil))

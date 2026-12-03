@@ -11,7 +11,9 @@ import {
     historyFailure,
     historyStatuses,
 } from './history'
-import type { HistoryPage } from './history'
+import type { HistoryPage, HistoryRun } from './history'
+import { CollectionPager } from '../../shared/collections/CollectionControls'
+import { RunComparison } from './RunComparison'
 
 const PAGE_SIZE = 10
 
@@ -29,6 +31,12 @@ export function NestingHistory({
     labels: Record<string, string>
 }) {
     const [page, setPage] = useState(1)
+    const [compared, setCompared] = useState<HistoryRun[]>([])
+    function toggle(run: HistoryRun) {
+        setCompared((previous) => previous.some((item) => item.id === run.id)
+            ? previous.filter((item) => item.id !== run.id)
+            : [...previous, run])
+    }
     const [retry, setRetry] = useState(0)
     const scope = `${base}:${page}`
     const queue = useRef(historyQueue())
@@ -79,12 +87,16 @@ export function NestingHistory({
                                 <table>
                                     <thead>
                                         <tr>
+                                            <th scope="col">Сравнение</th>
                                             <th scope="col">Запуск</th>
                                             <th scope="col">Дата</th>
                                             <th scope="col">Алгоритм</th>
                                             <th scope="col">Статус</th>
                                             <th scope="col">Размещено / запрошено</th>
                                             <th scope="col">Использование</th>
+                                            <th scope="col">Габариты</th>
+                                            <th scope="col">Площадь габарита</th>
+                                            <th scope="col">Плотность</th>
                                             <th scope="col">Время вычисления</th>
                                             <th scope="col">Полная длительность</th>
                                             <th scope="col">Режим</th>
@@ -93,6 +105,10 @@ export function NestingHistory({
                                     <tbody>
                                         {current.data.items.map((run) => (
                                             <tr key={run.id}>
+                                                <td>{run.status === 'completed' && <input type="checkbox"
+                                                    aria-label={`Сравнить запуск №${run.id}`}
+                                                    checked={compared.some((item) => item.id === run.id)}
+                                                    onChange={() => toggle(run)} />}</td>
                                                 <td>№{run.id}</td>
                                                 <td>{historyDate(run.created_at)}</td>
                                                 <td>{labels[run.algorithm] ?? run.algorithm}</td>
@@ -128,18 +144,12 @@ export function NestingHistory({
                             </div>
                         </>
                     )}
-                    <button disabled={page <= 1} onClick={() => setPage((value) => value - 1)}>
-                        Назад
-                    </button>
-                    <span> Страница {page} </span>
-                    <button
-                        disabled={!current.data.has_next}
-                        onClick={() => setPage((value) => value + 1)}
-                    >
-                        Вперёд
-                    </button>
+                    <CollectionPager label="Страницы истории" page={page} size={PAGE_SIZE}
+                        total={null} hasNext={current.data.has_next} onPage={setPage} />
                 </>
             )}
+            <RunComparison runs={compared} labels={labels}
+                onRemove={(id) => setCompared((items) => items.filter((run) => run.id !== id))} />
         </section>
     )
 }

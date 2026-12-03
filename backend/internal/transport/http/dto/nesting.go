@@ -2,6 +2,7 @@ package dto
 
 import (
 	"encoding/json"
+	"server_nesting_optimizer/internal/nesting"
 	"time"
 )
 
@@ -45,29 +46,33 @@ type RunNestingMetricsResponse struct {
 }
 
 type RunNestingResponse struct {
-	Placements []RunNestingPlacementResponse       `json:"placements"`
-	Unplaced   []RunNestingUnplacedPatternResponse `json:"unplaced"`
-	Metrics    RunNestingMetricsResponse           `json:"metrics"`
+	Quality       *nesting.RunQuality                 `json:"quality,omitempty"`
+	ComputationMS *int64                              `json:"computation_ms,omitempty"`
+	Placements    []RunNestingPlacementResponse       `json:"placements"`
+	Unplaced      []RunNestingUnplacedPatternResponse `json:"unplaced"`
+	Metrics       RunNestingMetricsResponse           `json:"metrics"`
 }
 
 type NestingHistoryItem struct {
-	OperationKey   *string         `json:"operation_key" extensions:"x-nullable"`
-	Status         string          `json:"status" enums:"running,completed,cancelled,timeout,failed"`
-	StartedAt      *time.Time      `json:"started_at" extensions:"x-nullable"`
-	FinishedAt     *time.Time      `json:"finished_at" extensions:"x-nullable"`
-	ErrorCode      *string         `json:"error_code" extensions:"x-nullable"`
-	ErrorMessage   *string         `json:"error_message" extensions:"x-nullable"`
-	Parameters     json.RawMessage `json:"parameters,omitempty" swaggertype:"object"`
-	ID             int64           `json:"id"`
-	Algorithm      string          `json:"algorithm"`
-	KeepExisting   bool            `json:"keep_existing"`
-	RequestedCount int             `json:"requested_count"`
-	PlacedCount    *int            `json:"placed_count" extensions:"x-nullable"`
-	SurfaceArea    *float64        `json:"surface_area" extensions:"x-nullable"`
-	PlacedArea     *float64        `json:"placed_area" extensions:"x-nullable"`
-	Utilization    *float64        `json:"utilization" extensions:"x-nullable"`
-	DurationMS     *int64          `json:"duration_ms" extensions:"x-nullable"`
-	CreatedAt      time.Time       `json:"created_at"`
+	ComputationStartedAt *time.Time          `json:"computation_started_at" extensions:"x-nullable"`
+	Quality              *nesting.RunQuality `json:"quality" extensions:"x-nullable"`
+	OperationKey         *string             `json:"operation_key" extensions:"x-nullable"`
+	Status               string              `json:"status" enums:"queued,running,completed,cancelled,timeout,failed"`
+	StartedAt            *time.Time          `json:"started_at" extensions:"x-nullable"`
+	FinishedAt           *time.Time          `json:"finished_at" extensions:"x-nullable"`
+	ErrorCode            *string             `json:"error_code" extensions:"x-nullable"`
+	ErrorMessage         *string             `json:"error_message" extensions:"x-nullable"`
+	Parameters           json.RawMessage     `json:"parameters,omitempty" swaggertype:"object"`
+	ID                   int64               `json:"id"`
+	Algorithm            string              `json:"algorithm"`
+	KeepExisting         bool                `json:"keep_existing"`
+	RequestedCount       int                 `json:"requested_count"`
+	PlacedCount          *int                `json:"placed_count" extensions:"x-nullable"`
+	SurfaceArea          *float64            `json:"surface_area" extensions:"x-nullable"`
+	PlacedArea           *float64            `json:"placed_area" extensions:"x-nullable"`
+	Utilization          *float64            `json:"utilization" extensions:"x-nullable"`
+	DurationMS           *int64              `json:"duration_ms" extensions:"x-nullable"`
+	CreatedAt            time.Time           `json:"created_at"`
 }
 
 type NestingHistoryResponse struct {
@@ -76,9 +81,17 @@ type NestingHistoryResponse struct {
 }
 
 type NestingOperationResponse struct {
-	Failure *NestingOperationFailure `json:"failure,omitempty"`
-	Status  string                   `json:"status"`
-	Result  *RunNestingResponse      `json:"result,omitempty"`
+	BackgroundEnabled    bool                     `json:"background_enabled,omitempty"`
+	OperationKey         string                   `json:"operation_key,omitempty"`
+	Algorithm            string                   `json:"algorithm,omitempty"`
+	RequestedCount       int                      `json:"requested_count,omitempty"`
+	Phase                string                   `json:"phase,omitempty"`
+	AcceptedAt           *time.Time               `json:"accepted_at,omitempty"`
+	ComputationStartedAt *time.Time               `json:"computation_started_at,omitempty"`
+	FinishedAt           *time.Time               `json:"finished_at,omitempty"`
+	Failure              *NestingOperationFailure `json:"failure,omitempty"`
+	Status               string                   `json:"status"`
+	Result               *RunNestingResponse      `json:"result,omitempty"`
 }
 
 type NestingOperationFailure struct {

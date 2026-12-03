@@ -9,7 +9,7 @@ import type {
     Request,
 } from './api'
 
-export const nestingRequestTimeout = 130_000
+const nestingIOTimeout = 10_000
 
 export async function runNesting(
     request: Request,
@@ -19,16 +19,19 @@ export async function runNesting(
     onSynchronized: (placements: Placement[]) => void,
     operationKey?: string,
     retry = false,
+    background = false,
 ): Promise<SaveOutcome> {
-    let result: NestingResult
+    let result: NestingResult | NestingOperationStatus
     try {
-        result = await request<NestingResult>(`${base}/nesting`, {
+        result = await request<NestingResult | NestingOperationStatus>(`${base}/nesting`, {
             method: 'POST',
-            signal: AbortSignal.timeout(nestingRequestTimeout),
+            signal: AbortSignal.timeout(nestingIOTimeout),
             headers: operationKey ? { 'Idempotency-Key': operationKey } : undefined,
             body: JSON.stringify(input),
         })
     } catch (error) {
+        if (background && !retry && error instanceof ApiError && error.code === 'nesting_overloaded')
+            return { status: 'rejected', error }
         if (isExpiredResult(error)) return synchronizeExpiredNesting(request, base, onSynchronized)
         if (
             classifySaveFailure(error, retry) === 'definitive_rejection' &&
@@ -46,6 +49,11 @@ export async function runNesting(
             error,
         )
     }
+    if ('status' in result) {
+        return result.status === 'queued' || result.status === 'running'
+            ? { status: 'active', operation: result }
+            : { status: 'unknown' }
+    }
     return synchronizeSavedNesting(request, base, result, onConfirmed, onSynchronized)
 }
 
@@ -56,18 +64,21 @@ export async function reconcileSavedNesting(
     onConfirmed: (result: NestingResult) => void,
     onSynchronized: (placements: Placement[]) => void,
     postError?: unknown,
+    signal?: AbortSignal,
 ): Promise<SaveOutcome> {
     let status: NestingOperationStatus
     try {
         status = await request<NestingOperationStatus>(`${base}/nesting/operations/${key}`, {
-            signal: AbortSignal.timeout(10_000),
+            signal: nestingSignal(signal),
         })
     } catch (error) {
-        if (isExpiredResult(error)) return synchronizeExpiredNesting(request, base, onSynchronized)
+        if (isExpiredResult(error)) return synchronizeExpiredNesting(request, base, onSynchronized, signal)
         return { status: 'unknown', error }
     }
     if (status.status === 'completed' && status.result)
-        return synchronizeSavedNesting(request, base, status.result, onConfirmed, onSynchronized)
+        return synchronizeSavedNesting(request, base, status.result, onConfirmed, onSynchronized, signal)
+    if (status.operation_key && (status.status === 'queued' || status.status === 'running'))
+        return { status: 'active', operation: status }
     if (status.status === 'failed' && status.failure)
         return {
             status: 'rejected',
@@ -87,12 +98,13 @@ async function synchronizeSavedNesting(
     result: NestingResult,
     onConfirmed: (result: NestingResult) => void,
     onSynchronized: (placements: Placement[]) => void,
+    signal?: AbortSignal,
 ): Promise<SaveOutcome> {
     onConfirmed(result)
     let saved: { items: Placement[] }
     try {
         saved = await request<{ items: Placement[] }>(`${base}/placements`, {
-            signal: AbortSignal.timeout(10_000),
+            signal: nestingSignal(signal),
         })
     } catch {
         return { status: 'confirmed' }
@@ -101,14 +113,19 @@ async function synchronizeSavedNesting(
     return { status: 'synchronized' }
 }
 
-async function synchronizeExpiredNesting(request: Request, base: string, onSynchronized: (placements: Placement[]) => void): Promise<SaveOutcome> {
+async function synchronizeExpiredNesting(request: Request, base: string, onSynchronized: (placements: Placement[]) => void, signal?: AbortSignal): Promise<SaveOutcome> {
     try {
-        const saved = await request<{ items: Placement[] }>(`${base}/placements`, { signal: AbortSignal.timeout(10_000) })
+        const saved = await request<{ items: Placement[] }>(`${base}/placements`, { signal: nestingSignal(signal) })
         onSynchronized(saved.items)
         return { status: 'expired', synchronized: true }
     } catch (error) {
         return { status: 'expired', synchronized: false, error }
     }
+}
+
+function nestingSignal(signal?: AbortSignal) {
+    const timeout = AbortSignal.timeout(nestingIOTimeout)
+    return signal ? AbortSignal.any([signal, timeout]) : timeout
 }
 
 interface PendingOperationIdentity {

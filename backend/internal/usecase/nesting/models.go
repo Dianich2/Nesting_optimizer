@@ -7,8 +7,6 @@ import (
 	"time"
 )
 
-const ExecutionTimeout = 2 * time.Minute
-
 type RunNestingPatternInput struct {
 	ProjectPatternID int64
 	Quantity         int
@@ -38,7 +36,8 @@ type PlacementItem struct {
 }
 
 type RunNestingOutput struct {
-	ComputationMS int64 `json:"-"`
+	Quality       *nesting.RunQuality `json:",omitempty"`
+	ComputationMS int64               `json:",omitempty"`
 	Placements    []PlacementItem
 	Unplaced      []nesting.UnplacedPattern
 	Metrics       nesting.Metrics

@@ -15,7 +15,7 @@ func ValidateSchema(ctx context.Context, db *sqlx.DB) error {
 	var ready bool
 	err := db.GetContext(ctx, &ready, `WITH required(table_name,column_name) AS (VALUES
  ('users','id'),('sessions','session_id'),('projects','id'),('surfaces','geometry'),('patterns','geometry'),
- ('project_surfaces','geometry'),('project_patterns','geometry'),('placements','rotation'),('nesting_runs','parameters'),
+ ('project_surfaces','geometry'),('project_patterns','geometry'),('placements','rotation'),('nesting_runs','parameters'),('nesting_runs','quality'),('nesting_runs','computation_started_at'),('nesting_operations','snapshot_hash'),
  ('nesting_runs','operation_key'),('nesting_runs','status'),('nesting_runs','started_at'),('nesting_runs','finished_at'),('nesting_runs','error_code'),('nesting_runs','error_message'),
  ('nesting_operations','project_surface_id'),('nesting_operations','operation_key'),('nesting_operations','request_hash'),('nesting_operations','response'),
  ('nesting_operations','finished_at'),('nesting_operations','result_purged_at'),('nesting_operations','state'),('nesting_operations','lease_token'),('nesting_operations','lease_expires_at'),('nesting_operations','cancel_requested'))

@@ -4,6 +4,7 @@ import (
 	"context"
 	domaingeometry "server_nesting_optimizer/internal/domain/geometry"
 	domainsurface "server_nesting_optimizer/internal/domain/surface"
+	"server_nesting_optimizer/internal/usecase/listquery"
 )
 
 type SurfaceRepository interface {
@@ -23,6 +24,7 @@ type SurfaceRepository interface {
 		userID int64,
 		limit int,
 		offset int,
+		query listquery.Options,
 	) (SurfaceListResult, error)
 
 	Update(

@@ -4,6 +4,7 @@ import (
 	"context"
 	domaingeometry "server_nesting_optimizer/internal/domain/geometry"
 	domainprojectsurface "server_nesting_optimizer/internal/domain/project_surface"
+	"server_nesting_optimizer/internal/usecase/listquery"
 )
 
 type ProjectSurfaceRepository interface {
@@ -26,6 +27,7 @@ type ProjectSurfaceRepository interface {
 		projectID int64,
 		limit int,
 		offset int,
+		query listquery.Options,
 	) (ProjectSurfaceListResult, error)
 
 	Update(

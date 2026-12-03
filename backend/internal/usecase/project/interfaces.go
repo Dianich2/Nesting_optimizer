@@ -3,6 +3,7 @@ package project
 import (
 	"context"
 	domainproject "server_nesting_optimizer/internal/domain/project"
+	"server_nesting_optimizer/internal/usecase/listquery"
 )
 
 type ProjectRepository interface {
@@ -22,6 +23,7 @@ type ProjectRepository interface {
 		userID int64,
 		limit int,
 		offset int,
+		query listquery.Options,
 	) (ProjectListResult, error)
 
 	Update(

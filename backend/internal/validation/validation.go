@@ -117,6 +117,10 @@ func ValidatePagination(
 		)
 	}
 
+	if len(errors) == 0 && page-1 > math.MaxInt/pageSize {
+		errors = append(errors, apperror.NewFieldError("page", apperror.FieldCodeInvalid, "page number is too large"))
+	}
+
 	return errors
 }
 

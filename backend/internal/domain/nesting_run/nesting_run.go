@@ -8,17 +8,19 @@ import (
 )
 
 type NestingRun struct {
-	Parameters       []byte
-	ID               int64
-	ProjectSurfaceID int64
-	Algorithm        nesting.Algorithm
-	KeepExisting     bool
-	OperationKey     *uuid.UUID
-	Status           string
-	StartedAt        *time.Time
-	FinishedAt       *time.Time
-	ErrorCode        *string
-	ErrorMessage     *string
+	ComputationStartedAt *time.Time
+	Quality              *nesting.RunQuality
+	Parameters           []byte
+	ID                   int64
+	ProjectSurfaceID     int64
+	Algorithm            nesting.Algorithm
+	KeepExisting         bool
+	OperationKey         *uuid.UUID
+	Status               string
+	StartedAt            *time.Time
+	FinishedAt           *time.Time
+	ErrorCode            *string
+	ErrorMessage         *string
 
 	RequestedCount int
 	PlacedCount    *int

@@ -8,8 +8,8 @@ import {
     parseNestingAngles,
     validateNestingRequest,
 } from '../features/nesting/nestingValidation'
-import { confirmReplay, recordPlacement } from '../features/nesting/placementHistory'
-import type { PlacementHistory, PlacementPose } from '../features/nesting/placementHistory'
+import { confirmReplay, recordPlacement, remapPlacementHistory } from '../features/nesting/placementHistory'
+import type { PlacementChange, PlacementHistory, PlacementPose } from '../features/nesting/placementHistory'
 import { NestingHistory } from '../features/nesting/NestingHistory'
 import { downloadLayout, exportLayoutSVG } from '../features/nesting/exportLayout'
 import {
@@ -23,11 +23,17 @@ import { Link, useNavigate, useParams } from 'react-router'
 import { useAuth } from '../features/auth/useAuth'
 import { getApiErrorMessage } from '../shared/api/errorMessages'
 import type { ProjectSurface, ProjectPattern } from '../features/project-resources/types'
-import { allProjectPatterns, allProjectSurfaces } from '../features/nesting/api'
-import type { Placement, NestingRequest, NestingResult } from '../features/nesting/api'
+import { listProjectSurfaces } from '../features/project-resources/api'
+import { allProjectPatterns } from '../features/nesting/api'
+import type { Placement, PlacementCollection, NestingOperationStatus, NestingRequest, NestingResult } from '../features/nesting/api'
 import { NestingCanvas } from '../features/nesting/NestingCanvas'
 import { PlacementProperties } from '../features/nesting/PlacementProperties'
-import { PatternPreviewDialog, PatternThumbnail } from '../features/nesting/PatternPreviewDialog'
+import { GeometryPreviewDialog, GeometryThumbnail } from '../shared/geometry/GeometryPreview'
+import { CollectionPager, CollectionSearch } from '../shared/collections/CollectionControls'
+import { useLocalCollection } from '../shared/collections/useLocalCollection'
+import { PlacementGroups } from '../features/nesting/PlacementGroups'
+import { SurfacePicker } from '../features/nesting/SurfacePicker'
+
 import { layoutMetrics } from '../features/nesting/geometry'
 import { ConfirmDialog } from '../components/dialogs/ConfirmDialog'
 import './NestingPage.css'
@@ -41,19 +47,32 @@ const algorithms = {
     hybrid: 'Гибридный',
 }
 
-function ExecutionProgress({ request }: { request?: NestingRequest }) {
-    const [started] = useState(() => Date.now())
-    const [now, setNow] = useState(started)
+function elapsed(from: number, to: number) {
+    const seconds = Math.max(0, Math.floor((to - from) / 1000))
+    const units = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
+    return units.map((value) => String(value).padStart(2, '0')).join(':')
+}
+
+function ExecutionProgress({ request, job }: { request?: NestingRequest; job?: NestingOperationStatus }) {
+    const [opened] = useState(() => Date.now())
+    const [now, setNow] = useState(opened)
     useEffect(() => {
         const timer = setInterval(() => setNow(Date.now()), 1000)
         return () => clearInterval(timer)
     }, [])
+    const algorithm = job?.algorithm ?? request?.algorithm
+    const asked = job?.requested_count ?? request?.patterns.reduce((n, p) => n + p.quantity, 0)
+    const accepted = job?.accepted_at ? Date.parse(job.accepted_at) : opened
+    const started = job?.computation_started_at ? Date.parse(job.computation_started_at) : null
     return (
         <span>
-            {request
-                ? `${algorithms[request.algorithm as keyof typeof algorithms] ?? request.algorithm} · запрошено ${request.patterns.reduce((n, p) => n + p.quantity, 0)} · `
-                : ''}
-            {`Прошло ${Math.floor((now - started) / 1000)} с · предел расчёта 120 с`}
+            {algorithm ? `${algorithms[algorithm as keyof typeof algorithms] ?? algorithm} · ` : ''}
+            {asked !== undefined ? `запрошено ${asked} · ` : ''}
+            {job?.status === 'queued'
+                ? `Ожидание ${elapsed(accepted, now)}`
+                : started === null
+                  ? `Прошло ${elapsed(accepted, now)}`
+                  : `Ожидание ${elapsed(accepted, started)} · Работа ${elapsed(started, now)}`}
         </span>
     )
 }
@@ -112,7 +131,9 @@ function Workspace({
     )
     const [statusOnlyUnknown, setStatusOnlyUnknown] = useState(false)
     const [dismissPending, setDismissPending] = useState(false)
-    const [surfaceList, setSurfaceList] = useState<ProjectSurface[]>([])
+    const [surfacePicker, setSurfacePicker] = useState(false)
+    const [onlyChosen, setOnlyChosen] = useState(false)
+    const [surfaceCount, setSurfaceCount] = useState(0)
     const [projectName, setProjectName] = useState('')
     const [surface, setSurface] = useState<ProjectSurface | null>(null)
     const [patterns, setPatterns] = useState<ProjectPattern[]>([])
@@ -124,8 +145,11 @@ function Workspace({
     const [refreshRequired, setRefreshRequired] = useState(false)
     const [reload, setReload] = useState(0)
     const [activity, setActivity] = useState<WorkspaceActivity>({ kind: 'loading' })
-    const busy = activity.kind !== 'idle'
-    const execution = 'key' in activity ? activity : null
+    const [backgroundEnabled, setBackgroundEnabled] = useState(false)
+    const [job, setJob] = useState<{ key: string; details: NestingOperationStatus; cancelling: boolean } | null>(null)
+    const jobKey = job?.key
+    const busy = activity.kind !== 'idle' || !!job
+    const execution = job ?? ('key' in activity ? activity : null)
     const cancelling = execution?.cancelling ?? false
     const [patternsOpen, setPatternsOpen] = useState(() => window.innerWidth > 700)
     const [inspectorOpen, setInspectorOpen] = useState(() => window.innerWidth > 700)
@@ -182,6 +206,7 @@ function Workspace({
         if (angle !== null) setDraftRotation(angle)
     }
     const [deleting, setDeleting] = useState(false)
+    const [clearConfirmation, setClearConfirmation] = useState<Placement[] | null>(null)
     const [algorithm, setAlgorithm] = useState('baseline')
     const [quantities, setQuantities] = useState<Record<number, string>>({})
     const [rotations, setRotations] = useState('0, 90, 180, 270')
@@ -191,6 +216,25 @@ function Workspace({
     const [result, setResult] = useState<NestingResult | null>(null)
     const [resultAlgorithm, setResultAlgorithm] = useState('')
     const [responseSeconds, setResponseSeconds] = useState<number | null>(null)
+    function adoptJob(details: NestingOperationStatus, key: string, current?: PendingNesting) {
+        const record = current?.key === key ? current : {
+            key, userId, projectId, surfaceId, statusOnly: true as const, algorithm: details.algorithm,
+        }
+        sessionStorage.setItem(storageKey, JSON.stringify(record))
+        setOperation(record)
+        setJob((previous) => ({
+            key, details, cancelling: previous?.key === key && previous.cancelling,
+        }))
+        setSyncError(null)
+    }
+
+    const discoverJob = useEffectEvent((details: NestingOperationStatus) => {
+        setBackgroundEnabled(!!details.background_enabled)
+        if (!details.operation_key || (details.status !== 'queued' && details.status !== 'running')) return false
+        adoptJob(details, details.operation_key, operation ?? undefined)
+        return true
+    })
+
     const checkedInitialStatus = useRef(false)
     const checkInitialStatus = useEffectEvent(() => {
         if ((operation?.statusOnly || operation?.resultExpired) && !checkedInitialStatus.current) {
@@ -200,11 +244,16 @@ function Workspace({
     })
     useEffect(() => {
         let active = true
+        const controller = new AbortController()
         async function load() {
             pending.current = true
             setActivity({ kind: 'loading' })
             setError(null)
+            let discovered = false
             try {
+                const activeJob = await authorizedRequest<NestingOperationStatus>(`${base}/nesting/operations/active`, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]) })
+                if (!active) return
+                discovered = discoverJob(activeJob)
                 const [loadedSurface, loadedPatterns, loadedPlacements, loadedSurfaces, project] =
                     await Promise.all([
                         authorizedRequest<ProjectSurface>(base),
@@ -213,12 +262,12 @@ function Workspace({
                             (value) => ({ ok: true as const, items: value.items }),
                             (error: unknown) => ({ ok: false as const, error }),
                         ),
-                        allProjectSurfaces(authorizedRequest, projectId),
+                        listProjectSurfaces(authorizedRequest, projectId, 1, 1),
                         authorizedRequest<{ name: string }>(`/projects/${projectId}`),
                     ])
                 if (active) {
                     setSurface(loadedSurface)
-                    setSurfaceList(loadedSurfaces)
+                    setSurfaceCount(loadedSurfaces.total)
                     setProjectName(project.name)
                     setPatterns(loadedPatterns)
                     setHistory({ undo: [], redo: [] })
@@ -242,13 +291,14 @@ function Workspace({
                 if (active) {
                     pending.current = false
                     setActivity({ kind: 'idle' })
-                    checkInitialStatus()
+                    if (!discovered) checkInitialStatus()
                 }
             }
         }
         void load()
         return () => {
             active = false
+            controller.abort()
         }
     }, [authorizedRequest, base, projectId, reload])
 
@@ -374,6 +424,37 @@ function Workspace({
     async function replay(direction: 'undo' | 'redo') {
         const change = history[direction].at(-1)
         if (!change) return
+        if (change.bulk) {
+            const bulk = change.bulk
+            await mutate(async () => {
+                if (direction === 'undo') {
+                    if (placements.length) throw new Error('Восстановление возможно только на пустой поверхности.')
+                    const restored = await changeLayout('restore', bulk.emptyVersion, bulk.items)
+                    const ids = new Map(bulk.items.map((item, index) => [item.id, restored.items[index].id]))
+                    setPlacements(restored.items)
+                    setSelected(bulk.selected === null ? null : ids.get(bulk.selected) ?? null)
+                    setManualFormRevision((value) => value + 1)
+                    setHistory((value) => remapPlacementHistory(confirmReplay(value, direction, 0), ids))
+                    return
+                }
+                const byID = new Map(placements.map((item) => [item.id, item]))
+                if (bulk.items.length !== placements.length || bulk.items.some((pose) => {
+                    const item = byID.get(pose.id)
+                    return !item || item.project_pattern_id !== pose.project_pattern_id ||
+                        item.x !== pose.x || item.y !== pose.y || item.rotation !== pose.rotation
+                })) throw new Error('Раскладка изменилась. Обновите размещения перед продолжением.')
+                const emptied = await changeLayout('clear', await confirmedVersion(placements))
+                setPlacements([])
+                setSelected(null)
+                setHistory((value) => {
+                    const next = confirmReplay(value, direction, 0)
+                    return { ...next, undo: [...next.undo.slice(0, -1), {
+                        ...change, bulk: { ...bulk, emptyVersion: emptied.layout_version },
+                    }] }
+                })
+            })
+            return
+        }
         await mutate(async () => {
             const previous = direction === 'undo' ? change.after : change.before
             const target = direction === 'undo' ? change.before : change.after
@@ -407,8 +488,134 @@ function Workspace({
             }
         })
     }
+    async function confirmedVersion(expected: Placement[]) {
+        const current = await authorizedRequest<PlacementCollection>(`${base}/placements`)
+        const versions = new Map(current.items.map((item) => [item.id, item.updated_at]))
+        if (!current.layout_version || expected.length !== versions.size ||
+            expected.some((item) => versions.get(item.id) !== item.updated_at)) {
+            setRefreshRequired(true)
+            throw new Error('Раскладка изменилась. Обновите размещения перед продолжением.')
+        }
+        return current.layout_version
+    }
+    async function changeLayout(
+        action: 'clear' | 'restore',
+        version: string,
+        items?: NonNullable<PlacementChange['bulk']>['items'],
+    ) {
+        try {
+            return await authorizedRequest<PlacementCollection>(
+                `${base}/placements${action === 'restore' ? '/restore' : ''}`, {
+                    method: action === 'clear' ? 'DELETE' : 'POST',
+                    headers: { 'X-Layout-Version': version },
+                    body: items && JSON.stringify({
+                        items: items.map(({ project_pattern_id, x, y, rotation, pattern_version }) =>
+                            ({ project_pattern_id, x, y, rotation, pattern_version })),
+                    }),
+                },
+            )
+        } catch (caught) {
+            // A lost response may follow COMMIT. Keep the confirmed layout and
+            // require a new read before permitting further mutations.
+            setRefreshRequired(true)
+            throw caught
+        }
+    }
+    async function clearLayout(snapshot: Placement[]) {
+        await mutate(async () => {
+            const patternVersions = new Map(patterns.map((item) => [item.id, item.updated_at]))
+            const items = snapshot.map((item) => {
+                const version = patternVersions.get(item.project_pattern_id)
+                if (!version) throw new Error('Лекало проекта недоступно. Обновите раскладку.')
+                return { ...poseOf(item), id: item.id, pattern_version: version }
+            })
+            const emptied = await changeLayout('clear', await confirmedVersion(snapshot))
+            setPlacements(emptied.items)
+            setSelected(null)
+            setAdding(false)
+            setResult(null)
+            setHistory((value) => recordPlacement(value, {
+                id: 0, before: null, after: null,
+                bulk: { items, selected, emptyVersion: emptied.layout_version },
+            }))
+        }, true)
+    }
+    const showJobResult = useEffectEvent((key: string, response: NestingResult) => {
+        setResult(response)
+        setResultAlgorithm(job?.details.algorithm ?? '')
+        setSelected(null)
+        setHistory({ undo: [], redo: [] })
+        setHistoryRevision((value) => value + 1)
+        if (operation?.key === key) {
+            const confirmed = { ...operation, confirmed: true as const }
+            sessionStorage.setItem(storageKey, JSON.stringify(confirmed))
+            setOperation(confirmed)
+        }
+    })
+    const publishJob = useEffectEvent((key: string, outcome: SaveOutcome) => {
+        if (outcome.status === 'active') {
+            if (job?.details.status !== outcome.operation.status)
+                setHistoryRevision((value) => value + 1)
+            adoptJob(outcome.operation, key, operation ?? undefined)
+            return true
+        }
+        if (outcome.status === 'unknown' && (outcome.error || outcome.operationStatus !== 'unknown')) {
+            setSyncError('Связь прервана. Статус будет проверен повторно.')
+            return true
+        }
+        if (outcome.status === 'confirmed' || (outcome.status === 'expired' && !outcome.synchronized)) {
+            setSyncError('Не удалось загрузить текущие размещения. Повторяем синхронизацию.')
+            return true
+        }
+        setJob(null)
+        finishSavedOutcome(outcome, () => {
+            sessionStorage.removeItem(storageKey)
+            setOperation(null)
+        }, operation ?? undefined)
+        return false
+    })
+    useEffect(() => {
+        if (!jobKey) return
+        const controller = new AbortController()
+        let timer: ReturnType<typeof setTimeout>
+        let delay = 400
+        async function poll(key: string) {
+            const outcome = await reconcileSavedNesting(authorizedRequest, base, key,
+                (response) => { if (!controller.signal.aborted) showJobResult(key, response) },
+                (items) => { if (!controller.signal.aborted) setPlacements(items) },
+                undefined, controller.signal)
+            if (controller.signal.aborted) return
+            if (outcome.status === 'rejected') {
+                try {
+                    const saved = await authorizedRequest<PlacementCollection>(`${base}/placements`, {
+                        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
+                    })
+                    if (controller.signal.aborted) return
+                    setPlacements(saved.items)
+                } catch {
+                    if (controller.signal.aborted) return
+                    setRefreshRequired(true)
+                    setSyncError('Не удалось загрузить текущие размещения. Повторяем синхронизацию.')
+                    delay = Math.min(delay * 2, 8000)
+                    timer = setTimeout(() => void poll(key), delay)
+                    return
+                }
+            }
+            if (publishJob(key, outcome)) {
+                delay = outcome.status === 'active' ? 1000 : Math.min(delay * 2, 8000)
+                timer = setTimeout(() => void poll(key), delay)
+            }
+        }
+        timer = setTimeout(() => void poll(jobKey), delay)
+        return () => {
+            controller.abort()
+            clearTimeout(timer)
+        }
+    }, [authorizedRequest, base, jobKey])
+
     function finishSavedOutcome(outcome: SaveOutcome, clear: () => void, current?: PendingNesting) {
- setHistoryRevision(value => value + 1)
+        setHistoryRevision(value => value + 1)
+        if (outcome.status === 'active') return
         if (outcome.status === 'expired') {
             setResult(null)
             setResponseSeconds(null)
@@ -506,7 +713,16 @@ function Workspace({
                 setPlacements,
                 current.key,
                 !!retry,
+                backgroundEnabled,
             )
+            if (status.status === 'active') {
+                adoptJob(status.operation, current.key, current)
+                return
+            }
+            if (backgroundEnabled && status.status === 'unknown' && status.operationStatus !== 'unknown') {
+                adoptJob({ status: 'unknown', algorithm: current.request.algorithm }, current.key, current)
+                return
+            }
             finishSavedOutcome(status, clearOperation, current)
         }, rethrow)
     }
@@ -540,6 +756,10 @@ function Workspace({
                     setOperation(null)
                     setDismissPending(false)
                 }
+                if (outcome.status === 'active') {
+                    adoptJob(outcome.operation, current.key, current)
+                    return
+                }
                 if (current.statusOnly && outcome.status === 'unknown') {
                     const noOperation = !current.confirmed && outcome.operationStatus === 'unknown'
                     setStatusOnlyUnknown(noOperation)
@@ -570,7 +790,8 @@ function Workspace({
     }
     async function cancelExecution() {
         if (!execution || cancelling) return
-        setActivity({ ...execution, cancelling: true })
+        if (job) setJob({ ...job, cancelling: true })
+        else setActivity({ kind: 'calculating_saved', ...execution, cancelling: true })
         try {
             await authorizedRequest<void>(
                 `${base}/nesting/operations/${execution.key}`,
@@ -581,6 +802,7 @@ function Workspace({
             )
         } catch (caught) {
             setError(getApiErrorMessage(caught))
+            if (job) setJob((current) => current?.key === job.key ? { ...current, cancelling: false } : current)
             setActivity((current) =>
                 'key' in current && current.key === execution.key
                     ? { ...current, cancelling: false }
@@ -676,6 +898,11 @@ function Workspace({
         () => (surface ? layoutMetrics(surface.geometry, placements) : null),
         [surface, placements],
     )
+    const patternList = useLocalCollection(patterns)
+    const chosenPatterns = useMemo(() => patterns.filter((item) => Number(quantities[item.id]) > 0), [patterns, quantities])
+    const quantityList = useLocalCollection(onlyChosen ? chosenPatterns : patterns)
+    const quantitySum = chosenPatterns.reduce((sum, item) => sum + Number(quantities[item.id]), 0)
+
     return (
         <section
             className="nesting-page"
@@ -705,28 +932,15 @@ function Workspace({
                     }
                 }}>← Состав проекта</Link>
                 {projectName && <p>{projectName}</p>}
-                {surfaceList.length > 1 && (
-                    <label>
-                        <span>Поверхность</span>{' '}
-                        <select
-                            value={surfaceId}
-                            disabled={busy}
-                            onChange={(event) => {
-                                const destination = Number(event.target.value)
-                                requestManualTransition(() => navigate(
-                                    `/projects/${projectId}/surfaces/${destination}/nesting`,
-                                ))
-                            }}
-                        >
-                            {surfaceList.map(({ id, name }) => (
-                                <option key={id} value={id}>
-                                    {name} · №{id}
-                                </option>
-                            ))}
-                        </select>
-                    </label>
+                {surfaceCount > 1 && (
+                    <button className="nesting-button nesting-surface-picker-button" type="button"
+                        aria-label="Поверхность" title={surface?.name} disabled={busy && !job}
+                        onClick={() => setSurfacePicker(true)}>
+                        <span className="nesting-surface-picker-label">Поверхность</span>
+                        <span className="nesting-surface-picker-current">{surface?.name ?? 'Поверхность'}</span>
+                    </button>
                 )}
-                <h1>
+                <h1 title={surface?.name}>
                     {surface?.name ?? 'Раскрой'} · экземпляр №{surfaceId}
                 </h1>
                 {surface && (
@@ -762,6 +976,12 @@ function Workspace({
                             })}
                         >
                             Автораскрой
+                        </button>
+                        <button type="button" disabled={editingDisabled || !placements.length}
+                            aria-label="Очистить раскладку"
+                            onClick={() => requestManualTransition(() => setClearConfirmation(placements))}>
+                            <span className="nesting-clear-label">Очистить раскладку</span>
+                            <span className="nesting-clear-label-compact">Очистить</span>
                         </button>
                         <details className="nesting-menu">
                             <summary>Ещё</summary>
@@ -877,9 +1097,12 @@ function Workspace({
                 {execution ? (
                     <>
                         <span role="status">
+                            <span className="nesting-activity-indicator" aria-hidden="true" />
                             {cancelling
                                 ? 'Останавливаем расчёт…'
-                                : 'Расчёт с сохранением…'}
+                                : job?.details.status === 'queued'
+                                  ? 'В очереди на раскрой…'
+                                  : 'Расчёт с сохранением…'}
                         </span>
                         <button
                             className="nesting-button"
@@ -890,6 +1113,7 @@ function Workspace({
                         </button>
                         <ExecutionProgress
                             key={execution.key}
+                            job={job?.details}
                             request={operation?.statusOnly ? undefined : operation?.request}
                         />
                     </>
@@ -922,11 +1146,13 @@ function Workspace({
                 <div className="nesting-workspace">
                     <aside hidden={!patternsOpen} aria-label="Лекала проекта">
                         <h2>Лекала проекта</h2>
+                        <CollectionSearch label="Поиск лекал проекта" value={patternList.search} onChange={patternList.changeSearch} />
                         {!patterns.length && <p>Добавьте лекала на странице проекта.</p>}
-                        {patterns.map((item) => (
+                        {patterns.length > 0 && !patternList.total && <p>Лекала не найдены.</p>}
+                        {patternList.items.map((item) => (
                             <div className="nesting-pattern" key={item.id}>
                                 <div className="nesting-pattern-summary">
-                                    <PatternThumbnail geometry={item.geometry} />
+                                    <GeometryThumbnail geometry={item.geometry} />
                                     <div className="nesting-pattern-description">
                                         <strong>{item.name}</strong>
                                         <small>Лекало №{item.id}</small>
@@ -963,23 +1189,17 @@ function Workspace({
                                 </button>
                             </div>
                         ))}
-                        <h3>Размещения</h3>
-                        {placements.map((item) => (
-                            <button
-                                key={item.id}
-                                disabled={editingDisabled}
-                                aria-pressed={selected === item.id}
-                                onClick={() => {
-                                    if (manualDraft?.id === item.id) return
-                                    requestManualTransition(() => {
-                                        setSelected(item.id)
-                                        setAdding(false)
-                                    })
-                                }}
-                            >
-                                №{item.id} · лекало №{item.project_pattern_id}
-                            </button>
-                        ))}
+                        {patterns.length > 0 && <CollectionPager label="Страницы лекал проекта"
+                            page={patternList.page} size={patternList.size} total={patternList.total}
+                            onPage={patternList.setPage} onSize={patternList.changeSize} />}
+                        <PlacementGroups key={base} placements={placements} patterns={patterns}
+                            selected={selected} disabled={editingDisabled} onSelect={(id) => {
+                                if (manualDraft?.id === id) return
+                                requestManualTransition(() => {
+                                    setSelected(id)
+                                    setAdding(false)
+                                })
+                            }} />
                     </aside>
                     <NestingCanvas
                         surface={surface.geometry}
@@ -1076,8 +1296,17 @@ function Workspace({
                                     <small>
                                         Пусто или 0 — не выбирать лекало. Всего не более 500.
                                     </small>
-                                    {patterns.map((item) => (
-                                        <label key={item.id}>
+                                    <CollectionSearch label="Поиск лекал для автораскроя"
+                                        value={quantityList.search} onChange={quantityList.changeSearch} />
+                                    <label><input type="checkbox" checked={onlyChosen}
+                                        onChange={(event) => {
+                                            setOnlyChosen(event.target.checked)
+                                            quantityList.setPage(1)
+                                        }} /> Только выбранные</label>
+                                    <p>Лекал: {chosenPatterns.length} · Деталей: {quantitySum}</p>
+                                    {quantityList.items.map((item) => (
+                                        <div className="nesting-quantity-row" key={item.id}>
+                                            <label>
                                             {item.name}
                                             <input
                                                 type="number"
@@ -1094,8 +1323,17 @@ function Workspace({
                                                     })
                                                 }
                                             />
-                                        </label>
+                                            </label>
+                                            <GeometryThumbnail geometry={item.geometry} />
+                                            <button type="button" className="nesting-pattern-preview-button"
+                                                aria-label={`Предпросмотр лекала «${item.name}»`}
+                                                onClick={() => setPatternPreview(item)}>Предпросмотр</button>
+                                        </div>
                                     ))}
+                                    {!quantityList.total && <p>Лекала не найдены.</p>}
+                                    {patterns.length > 0 && <CollectionPager label="Страницы лекал автораскроя"
+                                        page={quantityList.page} size={quantityList.size} total={quantityList.total}
+                                        onPage={quantityList.setPage} onSize={quantityList.changeSize} />}
                                 </fieldset>
                                 <label>
                                     Алгоритм
@@ -1129,8 +1367,8 @@ function Workspace({
                                     Учитывать сохранённые размещения
                                 </label>
                                 <p>
-                                    «Рассчитать и сохранить» сразу записывает корректный
-                                    результат в проект. Предел расчёта — 120 секунд.
+                                    «Рассчитать и сохранить» ставит задачу в очередь. Можно покинуть страницу.
+                                    Для продолжения расчёта сервер должен работать.
                                 </p>
                                 {keepExisting && (
                                     <p>
@@ -1191,6 +1429,18 @@ function Workspace({
                                         <dt>Свободно</dt>
                                         <dd>{format(metrics.freeArea)}</dd>
                                     </div>
+                                    <div>
+                                        <dt>Используемый габарит</dt>
+                                        <dd>{format(metrics.used_width)} × {format(metrics.used_height)}</dd>
+                                    </div>
+                                    <div>
+                                        <dt>Площадь габарита</dt>
+                                        <dd>{format(metrics.used_area)}</dd>
+                                    </div>
+                                    <div>
+                                        <dt>Плотность в габарите</dt>
+                                        <dd>{metrics.packing_density === null ? '—' : `${format(metrics.packing_density * 100)}%`}</dd>
+                                    </div>
                                     <div className="nesting-metrics-highlight">
                                         <dt>Использование</dt>
                                         <dd>{format(metrics.utilization * 100)}%</dd>
@@ -1225,6 +1475,14 @@ function Workspace({
                                     размещено {format(result.metrics.placed_area)}
                                 </p>
                                 <p>Использование {format(result.metrics.utilization * 100)}%</p>
+                                {result.quality && (
+                                    <p>
+                                        Габарит новых деталей {format(result.quality.used_width)} × {format(result.quality.used_height)},
+                                        площадь {format(result.quality.used_area)},
+                                        плотность {result.quality.packing_density == null ? '—' : `${format(result.quality.packing_density * 100)}%`}.
+                                        {result.computation_ms !== undefined && ` Вычисление ${format(result.computation_ms / 1000)} с.`}
+                                    </p>
+                                )}
                                 {result.unplaced.map((item) => (
                                     <p key={item.project_pattern_id}>
                                         Не размещено лекало №{item.project_pattern_id} —{' '}
@@ -1239,9 +1497,13 @@ function Workspace({
                     </aside>
                 </div>
             )}
+            {surfacePicker && <SurfacePicker request={authorizedRequest} projectId={projectId} selected={surfaceId}
+                onClose={() => setSurfacePicker(false)} onSelect={(id) =>
+                    requestManualTransition(() => navigate(`/projects/${projectId}/surfaces/${id}/nesting`))} />}
             {patternPreview && (
-                <PatternPreviewDialog
-                    pattern={patternPreview}
+                <GeometryPreviewDialog
+                    item={patternPreview}
+                    kind="pattern"
                     onClose={() => setPatternPreview(null)}
                 />
             )}
@@ -1253,6 +1515,14 @@ function Workspace({
                     onConfirm={() => checkOperation(operation, true)}
                 >
                     <p>Статус операции и сохранённые размещения будут проверены ещё раз.</p>
+                </ConfirmDialog>
+            )}
+            {clearConfirmation && (
+                <ConfirmDialog title="Очистить раскладку?" confirmLabel="Очистить"
+                    onClose={() => setClearConfirmation(null)}
+                    onConfirm={() => clearLayout(clearConfirmation)}>
+                    <p>Будут удалены сохранённые размещения на этой поверхности: {clearConfirmation.length}.</p>
+                    <p>Проект, поверхность, лекала проекта, библиотека и история запусков сохранятся.</p>
                 </ConfirmDialog>
             )}
             {deleting && selectedPlacement && selectedPlacement.id !== -1 && (

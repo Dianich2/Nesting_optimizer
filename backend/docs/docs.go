@@ -167,6 +167,13 @@ const docTemplate = `{
                         "description": "Page Size",
                         "name": "page_size",
                         "in": "query"
+                    },
+                    {
+                        "maxLength": 200,
+                        "type": "string",
+                        "description": "Name substring or exact ID",
+                        "name": "q",
+                        "in": "query"
                     }
                 ],
                 "responses": {
@@ -442,6 +449,25 @@ const docTemplate = `{
                         "description": "Page Size",
                         "name": "page_size",
                         "in": "query"
+                    },
+                    {
+                        "maxLength": 200,
+                        "type": "string",
+                        "description": "Name substring or exact ID",
+                        "name": "q",
+                        "in": "query"
+                    },
+                    {
+                        "enum": [
+                            "name",
+                            "-name",
+                            "created_at",
+                            "-created_at"
+                        ],
+                        "type": "string",
+                        "description": "Project order",
+                        "name": "sort",
+                        "in": "query"
                     }
                 ],
                 "responses": {
@@ -716,6 +742,13 @@ const docTemplate = `{
                         "default": 20,
                         "description": "Page Size",
                         "name": "page_size",
+                        "in": "query"
+                    },
+                    {
+                        "maxLength": 200,
+                        "type": "string",
+                        "description": "Name substring or exact ID",
+                        "name": "q",
                         "in": "query"
                     },
                     {
@@ -1253,6 +1286,13 @@ const docTemplate = `{
                         "in": "query"
                     },
                     {
+                        "maxLength": 200,
+                        "type": "string",
+                        "description": "Name substring or exact ID",
+                        "name": "q",
+                        "in": "query"
+                    },
+                    {
                         "type": "integer",
                         "description": "Project ID",
                         "name": "project_id",
@@ -1554,7 +1594,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Calculate and save automatic nesting. Writes are atomic and reject stale source snapshots. A reused UUID checks fingerprint first (409 on mismatch), then returns the durable response or 410 nesting_result_expired after compaction, without recomputing. The JSON body must contain only documented fields.",
+                "description": "Register an automatic nesting job and return 202. Success and failure replays preserve their existing HTTP contracts. Writes are atomic and reject stale source snapshots. A reused UUID checks fingerprint first (409 on mismatch), then returns the durable response or 410 nesting_result_expired after compaction, without recomputing. The JSON body must contain only documented fields.",
                 "consumes": [
                     "application/json"
                 ],
@@ -1598,6 +1638,12 @@ const docTemplate = `{
                         "description": "OK",
                         "schema": {
                             "$ref": "#/definitions/dto.RunNestingResponse"
+                        }
+                    },
+                    "202": {
+                        "description": "Accepted",
+                        "schema": {
+                            "$ref": "#/definitions/dto.NestingOperationResponse"
                         }
                     },
                     "400": {
@@ -1696,6 +1742,49 @@ const docTemplate = `{
                         "description": "OK",
                         "schema": {
                             "$ref": "#/definitions/dto.NestingHistoryResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/projects/{project_id}/surfaces/{project_surface_id}/nesting/operations/active": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "summary": "Discover the current queued or running nesting job",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Project ID",
+                        "name": "project_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Project surface ID",
+                        "name": "project_surface_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/dto.NestingOperationResponse"
                         }
                     },
                     "404": {
@@ -1818,8 +1907,11 @@ const docTemplate = `{
                     }
                 ],
                 "responses": {
-                    "204": {
-                        "description": "No Content"
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/dto.NestingOperationResponse"
+                        }
                     },
                     "400": {
                         "description": "Bad Request",
@@ -1971,6 +2063,122 @@ const docTemplate = `{
                         }
                     }
                 }
+            },
+            "delete": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Placements"
+                ],
+                "summary": "Clear the confirmed saved layout",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Project ID",
+                        "name": "project_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Project surface ID",
+                        "name": "project_surface_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Version from the placement collection",
+                        "name": "X-Layout-Version",
+                        "in": "header",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/dto.ListPlacementsResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/projects/{project_id}/surfaces/{project_surface_id}/placements/restore": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Placements"
+                ],
+                "summary": "Restore the confirmed empty layout in one transaction",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Project ID",
+                        "name": "project_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Project surface ID",
+                        "name": "project_surface_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Version from the placement collection",
+                        "name": "X-Layout-Version",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "description": "Layout to restore",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/dto.RestoreLayoutRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/dto.ListPlacementsResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.ErrorResponse"
+                        }
+                    }
+                }
             }
         },
         "/api/v1/surfaces": {
@@ -1998,6 +2206,13 @@ const docTemplate = `{
                         "default": 20,
                         "description": "Page Size",
                         "name": "page_size",
+                        "in": "query"
+                    },
+                    {
+                        "maxLength": 200,
+                        "type": "string",
+                        "description": "Name substring or exact ID",
+                        "name": "q",
                         "in": "query"
                     }
                 ],
@@ -3113,6 +3328,9 @@ const docTemplate = `{
                     "items": {
                         "$ref": "#/definitions/dto.ListPlacementsItemResponse"
                     }
+                },
+                "layout_version": {
+                    "type": "string"
                 }
             }
         },
@@ -3331,6 +3549,10 @@ const docTemplate = `{
                 "algorithm": {
                     "type": "string"
                 },
+                "computation_started_at": {
+                    "type": "string",
+                    "x-nullable": true
+                },
                 "created_at": {
                     "type": "string"
                 },
@@ -3371,6 +3593,14 @@ const docTemplate = `{
                     "type": "integer",
                     "x-nullable": true
                 },
+                "quality": {
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/nesting.RunQuality"
+                        }
+                    ],
+                    "x-nullable": true
+                },
                 "requested_count": {
                     "type": "integer"
                 },
@@ -3381,6 +3611,7 @@ const docTemplate = `{
                 "status": {
                     "type": "string",
                     "enum": [
+                        "queued",
                         "running",
                         "completed",
                         "cancelled",
@@ -3426,8 +3657,32 @@ const docTemplate = `{
         "dto.NestingOperationResponse": {
             "type": "object",
             "properties": {
+                "accepted_at": {
+                    "type": "string"
+                },
+                "algorithm": {
+                    "type": "string"
+                },
+                "background_enabled": {
+                    "type": "boolean"
+                },
+                "computation_started_at": {
+                    "type": "string"
+                },
                 "failure": {
                     "$ref": "#/definitions/dto.NestingOperationFailure"
+                },
+                "finished_at": {
+                    "type": "string"
+                },
+                "operation_key": {
+                    "type": "string"
+                },
+                "phase": {
+                    "type": "string"
+                },
+                "requested_count": {
+                    "type": "integer"
                 },
                 "result": {
                     "$ref": "#/definitions/dto.RunNestingResponse"
@@ -3467,6 +3722,37 @@ const docTemplate = `{
                 },
                 "refresh_token": {
                     "type": "string"
+                }
+            }
+        },
+        "dto.RestoreLayoutRequest": {
+            "type": "object",
+            "properties": {
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/dto.RestorePlacementItem"
+                    }
+                }
+            }
+        },
+        "dto.RestorePlacementItem": {
+            "type": "object",
+            "properties": {
+                "pattern_version": {
+                    "type": "string"
+                },
+                "project_pattern_id": {
+                    "type": "integer"
+                },
+                "rotation": {
+                    "type": "number"
+                },
+                "x": {
+                    "type": "number"
+                },
+                "y": {
+                    "type": "number"
                 }
             }
         },
@@ -3559,6 +3845,9 @@ const docTemplate = `{
         "dto.RunNestingResponse": {
             "type": "object",
             "properties": {
+                "computation_ms": {
+                    "type": "integer"
+                },
                 "metrics": {
                     "$ref": "#/definitions/dto.RunNestingMetricsResponse"
                 },
@@ -3567,6 +3856,9 @@ const docTemplate = `{
                     "items": {
                         "$ref": "#/definitions/dto.RunNestingPlacementResponse"
                     }
+                },
+                "quality": {
+                    "$ref": "#/definitions/nesting.RunQuality"
                 },
                 "unplaced": {
                     "type": "array",
@@ -3868,6 +4160,26 @@ const docTemplate = `{
             "properties": {
                 "error": {
                     "$ref": "#/definitions/httperror.ErrorBody"
+                }
+            }
+        },
+        "nesting.RunQuality": {
+            "type": "object",
+            "properties": {
+                "comparison_fingerprint": {
+                    "type": "string"
+                },
+                "packing_density": {
+                    "type": "number"
+                },
+                "used_area": {
+                    "type": "number"
+                },
+                "used_height": {
+                    "type": "number"
+                },
+                "used_width": {
+                    "type": "number"
                 }
             }
         }

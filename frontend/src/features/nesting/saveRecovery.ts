@@ -1,4 +1,5 @@
 import { ApiError } from '../../shared/api/http.ts'
+import type { NestingOperationStatus } from './api'
 import type { PendingNesting } from './runNesting'
 
 export function classifySaveFailure(error: unknown, retry: boolean) {
@@ -26,6 +27,7 @@ export function classifySaveFailure(error: unknown, retry: boolean) {
 export type SaveOutcome =
     | { status: 'expired'; synchronized: boolean; error?: unknown }
     | { status: 'confirmed' }
+    | { status: 'active'; operation: NestingOperationStatus }
     | { status: 'synchronized' }
     | { status: 'rejected'; error: ApiError }
     | { status: 'unknown'; error?: unknown; operationStatus?: 'unknown' | 'running' }

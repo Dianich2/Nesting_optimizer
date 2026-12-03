@@ -4,6 +4,7 @@ import (
 	"server_nesting_optimizer/internal/transport/http/dto"
 	httperror "server_nesting_optimizer/internal/transport/http/errors"
 	"server_nesting_optimizer/internal/transport/http/mapper"
+	"server_nesting_optimizer/internal/usecase/listquery"
 	surfaceusecase "server_nesting_optimizer/internal/usecase/surface"
 
 	"github.com/gofiber/fiber/v3"
@@ -130,6 +131,7 @@ func (h *SurfaceHandler) GetByID(c fiber.Ctx) error {
 // @Produce json
 // @Param page query int false "Page" default(1)
 // @Param page_size query int false "Page Size" default(20)
+// @Param q query string false "Name substring or exact ID" maxlength(200)
 // @Success 200 {object} dto.ListSurfacesResponse
 // @Failure 400 {object} httperror.ErrorResponse
 // @Failure 401 {object} httperror.ErrorResponse
@@ -148,11 +150,18 @@ func (h *SurfaceHandler) ListSurfaces(c fiber.Ctx) error {
 		return err
 	}
 
+	query, err := listquery.Parse(c.Query("q"), "")
+	if err != nil {
+		return httperror.Handle(c, err)
+	}
+
 	inputListSurfacesUseCase := mapper.ToListSurfacesInput(
 		page,
 		pageSize,
 		userID,
 	)
+
+	inputListSurfacesUseCase.Query = query
 
 	outputListSurfacesUseCase, err := h.listSurfacesUseCase.Execute(
 		c.Context(),

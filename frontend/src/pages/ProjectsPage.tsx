@@ -1,15 +1,16 @@
 
-import { useEffect, useState } from 'react'
+import { useCallback, useState } from 'react'
 import { Link } from 'react-router'
 
 import { useAuth } from '../features/auth/useAuth'
 import type {
     CreateProjectRequest,
     Project,
-    ProjectsListResponse,
 } from '../features/projects/types'
 
-import { getApiErrorMessage } from '../shared/api/errorMessages'
+import { useRemoteCollection } from '../shared/collections/useRemoteCollection'
+import { CollectionPager, CollectionSearch } from '../shared/collections/CollectionControls'
+import type { CollectionQuery } from '../shared/collections/query'
 import {
     createProject,
     deleteProject,
@@ -22,8 +23,6 @@ import { DeleteProjectDialog } from '../features/projects/DeleteProjectDialog'
 
 import './ProjectsPage.css'
 
-const PAGE_SIZE = 20
-
 const dateFormatter = new Intl.DateTimeFormat('ru-RU', {
     day: 'numeric',
     month: 'long',
@@ -33,63 +32,23 @@ const dateFormatter = new Intl.DateTimeFormat('ru-RU', {
 export function ProjectsPage() {
     const { authorizedRequest } = useAuth()
 
-    const [page, setPage] = useState(1)
-    const [reloadKey, setReloadKey] = useState(0)
-
-    const [data, setData] = useState<ProjectsListResponse | null>(null)
-    const [isLoading, setIsLoading] = useState(true)
-    const [error, setError] = useState<string | null>(null)
+    const load = useCallback(({ page, size, search, sort }: CollectionQuery, signal: AbortSignal) =>
+        listProjects(authorizedRequest, page, size, search, sort, signal), [authorizedRequest])
+    const collection = useRemoteCollection(load)
+    const { data, loading: isLoading, error } = collection
 
     const [isCreateOpen, setIsCreateOpen] = useState(false)
     const [editingProject, setEditingProject] = useState<Project | null>(null)
     const [deletingProject, setDeletingProject] = useState<Project | null>(null)
-
-    useEffect(() => {
-        let active = true
-
-        async function loadProjects() {
-            setIsLoading(true)
-            setError(null)
-
-            try {
-                const result = await listProjects(
-                    authorizedRequest,
-                    page,
-                    PAGE_SIZE,
-                )
-
-                if (active) {
-                    setData(result)
-                }
-            } catch (caughtError) {
-                if (active) {
-                    setError(getApiErrorMessage(caughtError))
-                }
-            } finally {
-                if (active) {
-                    setIsLoading(false)
-                }
-            }
-        }
-
-        void loadProjects()
-
-        return () => {
-            active = false
-        }
-    }, [authorizedRequest, page, reloadKey])
-
-    function retry() {
-        setReloadKey((current) => current + 1)
-    }
 
     async function handleCreateProject(
         input: CreateProjectRequest,
     ): Promise<void> {
         await createProject(authorizedRequest, input)
 
-        setPage(1)
-        setReloadKey((current) => current + 1)
+        collection.setSearch('')
+        collection.setPage(1)
+        collection.refresh()
     }
 
     async function handleUpdateProject(
@@ -98,7 +57,7 @@ export function ProjectsPage() {
     ): Promise<void> {
         await updateProject(authorizedRequest, projectId, input)
 
-        setReloadKey((current) => current + 1)
+        collection.refresh()
     }
 
     async function handleDeleteProject(
@@ -106,11 +65,7 @@ export function ProjectsPage() {
     ): Promise<void> {
         await deleteProject(authorizedRequest, projectId)
 
-        if (page > 1 && data?.items.length === 1) {
-            setPage((current) => current - 1)
-        }
-
-        setReloadKey((current) => current + 1)
+        collection.refresh()
     }
 
     return (
@@ -132,6 +87,19 @@ export function ProjectsPage() {
                     + Новый проект
                 </button>
             </header>
+            <div className="collection-filters">
+                <CollectionSearch label="Поиск проектов" value={collection.search} onChange={collection.setSearch} />
+                <label>Сортировка{' '}
+                    <select value={collection.sort} onChange={(event) => collection.changeSort(event.target.value)}>
+                        <option value="">Недавно изменённые</option>
+                        <option value="name">Название А–Я</option>
+                        <option value="-name">Название Я–А</option>
+                        <option value="-created_at">Сначала новые</option>
+                        <option value="created_at">Сначала старые</option>
+                    </select>
+                </label>
+            </div>
+
 
             {isCreateOpen && (
                 <ProjectDialog
@@ -173,7 +141,7 @@ export function ProjectsPage() {
                     <button
                         type="button"
                         className="projects-button"
-                        onClick={retry}
+                        onClick={collection.refresh}
                     >
                         Повторить
                     </button>
@@ -184,7 +152,7 @@ export function ProjectsPage() {
                         ◇
                     </div>
 
-                    <h2>Пока нет проектов</h2>
+                    <h2>{collection.search.trim() ? 'Проекты не найдены' : 'Пока нет проектов'}</h2>
 
                     <p>
                         Здесь появятся ваши проекты.
@@ -288,34 +256,9 @@ export function ProjectsPage() {
                         ))}
                     </div>
 
-                    {data.total_pages > 1 && (
-                        <nav
-                            className="projects-pagination"
-                            aria-label="Страницы проектов"
-                        >
-                            <button
-                                type="button"
-                                className="projects-button"
-                                disabled={page <= 1}
-                                onClick={() => setPage((value) => value - 1)}
-                            >
-                                Назад
-                            </button>
-
-                            <span>
-                                Страница {data.page} из {data.total_pages}
-                            </span>
-
-                            <button
-                                type="button"
-                                className="projects-button"
-                                disabled={page >= data.total_pages}
-                                onClick={() => setPage((value) => value + 1)}
-                            >
-                                Далее
-                            </button>
-                        </nav>
-                    )}
+                    <CollectionPager label="Страницы проектов" page={collection.page}
+                        size={collection.size} total={data.total} onPage={collection.setPage}
+                        onSize={collection.changeSize} />
                 </>
             ) : null
             }

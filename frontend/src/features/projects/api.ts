@@ -1,3 +1,4 @@
+import { collectionParams } from '../../shared/collections/query'
 
 import type { AuthContextValue } from '../auth/AuthContext'
 import type {
@@ -12,14 +13,14 @@ export function listProjects(
     request: AuthorizedRequest,
     page = 1,
     pageSize = 20,
+    search = '',
+    sort = '',
+    signal?: AbortSignal,
 ): Promise<ProjectsListResponse> {
-    const params = new URLSearchParams({
-        page: String(page),
-        page_size: String(pageSize),
-    })
+    const params = collectionParams(page, pageSize, search, sort)
 
     return request<ProjectsListResponse>(
-        `/projects?${params.toString()}`,
+        `/projects?${params.toString()}`, { signal },
     )
 }
 

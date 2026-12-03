@@ -1,5 +1,6 @@
 import { GeometryCanvas } from './GeometryCanvas'
 import { GeometryWorkspace } from './GeometryWorkspace'
+import { CanvasCoordinates } from '../../shared/geometry/CanvasCoordinates'
 import { useGeometryHistory } from './useGeometryHistory'
 import { useWheelZoom } from '../../shared/geometry/useWheelZoom'
 import { ConfirmDialog } from '../../components/dialogs/ConfirmDialog'
@@ -145,6 +146,7 @@ export function CreateLibraryItemDialog({ kind, onClose, onSave, initialItem }: 
     const [gridStepText, setGridStepText] = useState('10')
     const [showGrid, setShowGrid] = useState(true)
     const [panMode, setPanMode] = useState(false)
+    const [panning, setPanning] = useState(false)
     const [confirmRectangle, setConfirmRectangle] = useState(false)
     const [aspect, setAspect] = useState(640 / 420)
     const panRef = useRef<{
@@ -346,6 +348,7 @@ export function CreateLibraryItemDialog({ kind, onClose, onSave, initialItem }: 
                 scale: visibleView.width / bounds.width,
             }
             event.currentTarget.setPointerCapture(event.pointerId)
+            setPanning(true)
             return
         }
         if (event.button !== 0) return
@@ -443,7 +446,10 @@ export function CreateLibraryItemDialog({ kind, onClose, onSave, initialItem }: 
     }
 
     function finishDrag(pointerId: number, cancelled: boolean) {
-        if (panRef.current?.id === pointerId) panRef.current = null
+        if (panRef.current?.id === pointerId) {
+            panRef.current = null
+            setPanning(false)
+        }
         const drag = dragRef.current
         if (drag?.pointerId !== pointerId) return
         dragRef.current = null
@@ -1086,6 +1092,7 @@ export function CreateLibraryItemDialog({ kind, onClose, onSave, initialItem }: 
                         selectedVertex={selectedVertex}
                         adding={!selectMode && (mode === 'points' || activeRing >= 0)}
                         panMode={panMode}
+                        panning={panning}
                         showGrid={showGrid}
                         gridStep={gridStep}
                         startDragging={startDragging}
@@ -1098,6 +1105,7 @@ export function CreateLibraryItemDialog({ kind, onClose, onSave, initialItem }: 
                             onLostPointerCapture: (event) => finishDrag(event.pointerId, true),
                         }}
                     />
+                    <CanvasCoordinates canvas={svgRef} />
                 </GeometryWorkspace>
             </form>
             {confirmRectangle && (

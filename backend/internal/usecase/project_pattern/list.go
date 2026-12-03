@@ -43,6 +43,7 @@ func (uc *ListProjectPatternsUseCase) Execute(
 		input.ProjectID,
 		input.PageSize,
 		(input.Page-1)*input.PageSize,
+		input.Query,
 	)
 	if err != nil {
 		if errors.Is(err, domainprojectpattern.ErrNotFound) {

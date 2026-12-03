@@ -2,6 +2,7 @@ package project
 
 import (
 	domainproject "server_nesting_optimizer/internal/domain/project"
+	"server_nesting_optimizer/internal/usecase/listquery"
 	"time"
 )
 
@@ -35,6 +36,7 @@ type GetProjectByIDOutput struct {
 }
 
 type ListProjectsInput struct {
+	Query    listquery.Options
 	UserID   int64
 	Page     int
 	PageSize int

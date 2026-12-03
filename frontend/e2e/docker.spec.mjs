@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { session } from './fixtures.mjs'
 
 // Production images only: no routes, SQL fixture endpoints or mocked responses.
-for (const [width, theme] of [[1440, 'light'], [390, 'dark']]) {
+for (const [width, theme] of [[1440, 'light'], [1440, 'dark'], [390, 'light'], [390, 'dark']]) {
     test(`container production smoke ${width} ${theme}`, async ({ page, context }, info) => {
         await page.setViewportSize({ width, height: 1000 })
         const { call } = await session(page, 'doc')
@@ -54,17 +54,26 @@ for (const [width, theme] of [[1440, 'light'], [390, 'dark']]) {
         await page.getByRole('spinbutton', { name: patternName }).fill('1')
         const saved = page.waitForResponse(r => r.url().endsWith('/nesting') && r.request().method() === 'POST')
         await page.getByRole('button', { name: 'Рассчитать и сохранить', exact: true }).click()
-        expect((await saved).status()).toBe(200)
+        expect((await saved).status()).toBe(202)
+        await expect(page.getByText('Сохранено · размещено 1 из 1',{exact:true})).toBeVisible()
         const patterns = (await call('GET', `/projects/${projectId}/patterns`)).items
         for (const algorithm of ['baseline', 'nfp_greedy', 'genetic', 'simulated_annealing', 'hybrid']) {
             const input = { algorithm, patterns: [{ project_pattern_id: patterns[0].id, quantity: 2 }], allowed_rotations: [0], keep_existing: false }
             const headers = { 'Idempotency-Key': crypto.randomUUID() }
-            const result = await call('POST', base + '/nesting', input, 200, headers)
+            const accepted = await call('POST', base + '/nesting', input, 202, headers)
+            expect(accepted.operation_key).toBe(headers['Idempotency-Key'])
+            let status
+            await expect.poll(async () => {
+                status = await call('GET', base + '/nesting/operations/' + accepted.operation_key)
+                return status.status
+            }, {timeout: 20000}).toBe('completed')
+            const result = status.result
             expect(result.placements).toHaveLength(2)
             expect(result.metrics.placed_count).toBe(2)
             expect(result.metrics.requested_count).toBe(2)
             expect(result.metrics.surface_area).toBe(10000)
             expect(result.metrics.utilization).toBeCloseTo(0.02, 8)
+            expect(result.quality.used_area).toBeGreaterThanOrEqual(200)
             expect(await call('POST', base + '/nesting', input, 200, headers)).toEqual(result)
             await call('POST', base + '/nesting', { ...input, keep_existing: true }, 409, headers)
             expect((await call('GET', base + '/nesting/operations/' + headers['Idempotency-Key'])).status).toBe('completed')
