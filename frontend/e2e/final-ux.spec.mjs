@@ -152,8 +152,9 @@ test('bulk clear cancellation, atomic Undo and Redo with new IDs', async ({page}
     expect((await call('GET',d.base+'/placements')).items).toEqual(before)
     await clear.click()
     await page.getByRole('dialog').getByRole('button',{name:'Очистить',exact:true}).click()
+    // The toolbar is disabled while the write is still in flight.
+    await expect.poll(async () => (await call('GET',d.base+'/placements')).items).toHaveLength(0)
     await expect(clear).toBeDisabled()
-    expect((await call('GET',d.base+'/placements')).items).toHaveLength(0)
     await page.locator('.nesting-page summary').filter({hasText:'Ещё'}).click()
     await page.getByRole('button',{name:'Отменить действие',exact:true}).click()
     await expect(clear).toBeEnabled()
@@ -161,6 +162,7 @@ test('bulk clear cancellation, atomic Undo and Redo with new IDs', async ({page}
     expect(restored.map(p=>p.x).sort()).toEqual([20,40])
     expect(restored.every(p=>!before.some(previous=>previous.id===p.id))).toBe(true)
     await page.getByRole('button',{name:'Повторить действие',exact:true}).click()
+    await expect.poll(async () => (await call('GET',d.base+'/placements')).items).toHaveLength(0)
     await expect(clear).toBeDisabled()
     await page.reload()
     await expect(clear).toBeDisabled()

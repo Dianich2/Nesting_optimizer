@@ -29,27 +29,47 @@ export function RunComparison({ runs, labels, onRemove }: {
             <h3>Сравнение запусков</h3>
             {incomplete && <p>Сопоставимость не подтверждена: для некоторых запусков отсутствуют исходные условия.</p>}
             {runs.length > 1 && !incomplete && !comparable && <p>Разные исходные условия. Результаты нельзя ранжировать вместе.</p>}
-            <div className="nesting-history-scroll">
+            <div className="nesting-history-scroll" role="group" aria-label="Таблица сравнения запусков" tabIndex={0}>
                 <table>
                     <thead><tr>
-                        <th>Алгоритм</th><th>Запрошено / размещено / не размещено</th>
-                        <th>Площадь деталей</th><th>Использование</th><th>Ширина × высота</th>
-                        <th>Габаритная площадь</th><th>Плотность</th><th>Вычисление</th>
-                        <th>Полная длительность</th><th>Режим</th><th>Выбор</th>
+                        <th scope="col">Алгоритм</th>
+                        <th scope="col">
+                            <span className="nesting-history-value">Запрошено /</span>{' '}
+                            <span className="nesting-history-value">размещено /</span>{' '}
+                            <span className="nesting-history-value">не размещено</span>
+                        </th>
+                        <th scope="col">Площадь деталей</th>
+                        <th scope="col">Использование</th>
+                        <th scope="col"><span className="nesting-history-value">Ширина ×</span>{' '}высота</th>
+                        <th scope="col">Габаритная площадь</th>
+                        <th scope="col">Плотность</th>
+                        <th scope="col">Вычисление</th>
+                        <th scope="col">Полная длительность</th>
+                        <th scope="col">Режим</th>
+                        <th scope="col">Выбор</th>
                     </tr></thead>
                     <tbody>
                         {runs.map((run) => {
                             const quality = run.quality
                             return <tr key={run.id}>
-                                <th scope="row">№{run.id} · {labels[run.algorithm] ?? run.algorithm}</th>
-                                <td>{run.requested_count} / {historyNumber(run.placed_count)} / {run.placed_count === null ? '—' : run.requested_count - run.placed_count}</td>
-                                <td>{historyNumber(run.placed_area)}</td>
-                                <td>{historyNumber(run.utilization, 100, '%')}</td>
-                                <td>{historyDimensions(quality)}</td>
-                                <td>{historyNumber(quality?.used_area)}{best && compareRunFitness(fitness(run), best) === 0 && <strong> · Лучший результат по Fitness</strong>}</td>
-                                <td>{historyNumber(quality?.packing_density, 100, '%')}</td>
-                                <td>{historyNumber(run.duration_ms, 0.001, ' с')}{run.duration_ms === shortest && <strong> · Минимум</strong>}</td>
-                                <td>{historyElapsed(run)}</td>
+                                <th scope="row" className="nesting-history-algorithm">
+                                    <span className="nesting-history-value">№{run.id}</span> · {labels[run.algorithm] ?? run.algorithm}
+                                </th>
+                                <td className="nesting-history-value">{run.requested_count} / {historyNumber(run.placed_count)} / {run.placed_count === null ? '—' : run.requested_count - run.placed_count}</td>
+                                <td className="nesting-history-value">{historyNumber(run.placed_area)}</td>
+                                <td className="nesting-history-value">{historyNumber(run.utilization, 100, '%')}</td>
+                                <td className="nesting-history-value">{historyDimensions(quality)}</td>
+                                <td>
+                                    <span className="nesting-history-value">{historyNumber(quality?.used_area)}</span>
+                                    {best && compareRunFitness(fitness(run), best) === 0 &&
+                                        <strong className="nesting-comparison-note">Лучший результат по Fitness</strong>}
+                                </td>
+                                <td className="nesting-history-value">{historyNumber(quality?.packing_density, 100, '%')}</td>
+                                <td>
+                                    <span className="nesting-history-value">{historyNumber(run.duration_ms, 0.001, ' с')}</span>
+                                    {run.duration_ms === shortest && <strong className="nesting-comparison-note">Минимум</strong>}
+                                </td>
+                                <td className="nesting-history-value">{historyElapsed(run)}</td>
                                 <td>{run.keep_existing ? 'Сохранение' : 'Замена'}</td>
                                 <td><button type="button" onClick={() => onRemove(run.id)} aria-label={`Исключить запуск №${run.id}`}>Убрать</button></td>
                             </tr>

@@ -725,6 +725,9 @@ test('saved project copies, manual edits, automatic run recovery and exports', a
     await page.screenshot({ path: testInfo.outputPath('raskroj-dark.png') })
     await page.getByRole('button', { name: 'Включить светлую тему' }).click()
 
+    // Measure the editor with its regular inspector. The history suite exercises the wide panel.
+    await page.getByRole('navigation', { name: 'Панель раскроя' })
+        .getByRole('button', { name: 'Свойства', exact: true }).click()
     const dimensions = []
     for (const [width, height] of screenSizes) {
         await page.setViewportSize({ width, height })

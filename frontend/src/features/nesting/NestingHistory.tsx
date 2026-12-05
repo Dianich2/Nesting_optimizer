@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 import { getApiErrorMessage } from '../../shared/api/errorMessages'
 import type { Request } from './api'
 
@@ -15,6 +16,7 @@ import {
 import type { HistoryPage, HistoryRun } from './history'
 import { CollectionPager } from '../../shared/collections/CollectionControls'
 import { RunComparison } from './RunComparison'
+import './NestingHistory.css'
 
 const PAGE_SIZE = 10
 
@@ -23,6 +25,7 @@ export function NestingHistory({
     base,
     revision,
     labels,
+    headingAction,
     active = true,
 }: {
     request: Request
@@ -30,6 +33,7 @@ export function NestingHistory({
     revision: number
     active?: boolean
     labels: Record<string, string>
+    headingAction?: ReactNode
 }) {
     const [page, setPage] = useState(1)
     const [compared, setCompared] = useState<HistoryRun[]>([])
@@ -66,12 +70,15 @@ export function NestingHistory({
     const current = state?.scope === scope ? state : undefined
     return (
         <section aria-label="История запусков" className="nesting-history">
-            <h2>История запусков раскроя</h2>
+            <div className="nesting-history-heading">
+                <h2>История запусков раскроя</h2>
+                {headingAction}
+            </div>
             {!current && <p role="status">Загружаем историю…</p>}
             {current?.error && (
                 <p role="alert">
                     {current.error}{' '}
-                    <button onClick={() => setRetry((value) => value + 1)}>Повторить</button>
+                    <button type="button" onClick={() => setRetry((value) => value + 1)}>Повторить</button>
                 </p>
             )}
             {current?.data && (
@@ -84,7 +91,7 @@ export function NestingHistory({
                                 Сравнивайте показатели запусков с одинаковой геометрией поверхности,
                                 набором лекал, поворотами и исходной раскладкой.
                             </p>
-                            <div className="nesting-history-scroll">
+                            <div className="nesting-history-scroll" role="group" aria-label="Таблица истории запусков" tabIndex={0}>
                                 <table>
                                     <thead>
                                         <tr>
@@ -93,7 +100,7 @@ export function NestingHistory({
                                             <th scope="col">Дата</th>
                                             <th scope="col">Алгоритм</th>
                                             <th scope="col">Статус</th>
-                                            <th scope="col">Размещено / запрошено</th>
+                                            <th scope="col"><span className="nesting-history-value">Размещено /</span>{' '}запрошено</th>
                                             <th scope="col">Использование</th>
                                             <th scope="col">Габариты</th>
                                             <th scope="col">Площадь габарита</th>
@@ -110,9 +117,9 @@ export function NestingHistory({
                                                     aria-label={`Сравнить запуск №${run.id}`}
                                                     checked={compared.some((item) => item.id === run.id)}
                                                     onChange={() => toggle(run)} />}</td>
-                                                <td>№{run.id}</td>
+                                                <td className="nesting-history-value">№{run.id}</td>
                                                 <td>{historyDate(run.created_at)}</td>
-                                                <td>{labels[run.algorithm] ?? run.algorithm}</td>
+                                                <td className="nesting-history-algorithm">{labels[run.algorithm] ?? run.algorithm}</td>
                                                 <td>
                                                     <span
                                                         className={`nesting-run-status nesting-run-${run.status}`}
@@ -126,18 +133,18 @@ export function NestingHistory({
                                                         </details>
                                                     )}
                                                 </td>
-                                                <td>
+                                                <td className="nesting-history-value">
                                                     {historyNumber(run.placed_count)} /{' '}
                                                     {historyNumber(run.requested_count)}
                                                 </td>
-                                                <td>{historyNumber(run.utilization, 100, '%')}</td>
-                                                <td>{historyDimensions(run.quality)}</td>
-                                                <td>{historyNumber(run.quality?.used_area)}</td>
-                                                <td>{historyNumber(run.quality?.packing_density, 100, '%')}</td>
-                                                <td>
+                                                <td className="nesting-history-value">{historyNumber(run.utilization, 100, '%')}</td>
+                                                <td className="nesting-history-value">{historyDimensions(run.quality)}</td>
+                                                <td className="nesting-history-value">{historyNumber(run.quality?.used_area)}</td>
+                                                <td className="nesting-history-value">{historyNumber(run.quality?.packing_density, 100, '%')}</td>
+                                                <td className="nesting-history-value">
                                                     {historyNumber(run.duration_ms, 0.001, ' с')}
                                                 </td>
-                                                <td>{historyElapsed(run)}</td>
+                                                <td className="nesting-history-value">{historyElapsed(run)}</td>
                                                 <td>
                                                     {run.keep_existing ? 'Сохранение' : 'Замена'}
                                                 </td>

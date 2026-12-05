@@ -1,0 +1,105 @@
+.nesting-history-heading {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px 12px;
+    margin-block: 12px 8px;
+}
+
+.nesting-history .nesting-history-heading h2 {
+    margin: 0;
+}
+
+.nesting-page .nesting-history button {
+    min-height: 40px;
+}
+
+.nesting-page .nesting-history td > button {
+    white-space: nowrap;
+}
+
+.nesting-history-scroll {
+    max-inline-size: 100%;
+    overflow-x: auto;
+    overscroll-behavior-inline: contain;
+}
+
+.nesting-history-scroll:focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: -2px;
+}
+
+.nesting-history table {
+    inline-size: 100%;
+    border-collapse: collapse;
+    font-size: 0.8125rem;
+    line-height: 1.4;
+    overflow-wrap: normal;
+}
+
+.nesting-history :is(th, td) {
+    padding: 6px;
+    text-align: start;
+    vertical-align: top;
+    border-bottom: 1px solid var(--color-border);
+}
+
+.nesting-history thead {
+    background: var(--color-surface-hover);
+}
+
+.nesting-history thead th {
+    text-wrap: balance;
+}
+
+.nesting-history input[type='checkbox'] {
+    display: block;
+    inline-size: 24px;
+    block-size: 24px;
+    margin: 1px auto;
+    accent-color: var(--color-action);
+    cursor: pointer;
+}
+
+.nesting-history .nesting-history-value {
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
+.nesting-history-algorithm,
+.nesting-run-reason,
+.nesting-comparison-note {
+    overflow-wrap: anywhere;
+}
+
+.nesting-history-algorithm {
+    min-inline-size: 7.25rem;
+}
+
+.nesting-comparison-note {
+    display: block;
+    margin-block-start: 2px;
+}
+
+.nesting-run-status {
+    font-weight: 600;
+}
+
+.nesting-run-running {
+    color: var(--color-accent);
+}
+
+.nesting-run-reason {
+    max-inline-size: 16rem;
+}
+
+.nesting-run-reason summary {
+    min-height: 24px;
+    padding-block: 3px;
+    cursor: pointer;
+}
+
+.nesting-run-reason p {
+    margin-block: 4px 0;
+}

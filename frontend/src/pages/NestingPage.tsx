@@ -11,6 +11,7 @@ import {
 import { confirmReplay, recordPlacement, remapPlacementHistory } from '../features/nesting/placementHistory'
 import type { PlacementChange, PlacementHistory, PlacementPose } from '../features/nesting/placementHistory'
 import { NestingHistory } from '../features/nesting/NestingHistory'
+import { useHistoryPanel } from '../features/nesting/useHistoryPanel'
 import { downloadLayout, exportLayoutSVG } from '../features/nesting/exportLayout'
 import {
     readPendingNesting,
@@ -19,6 +20,7 @@ import {
 } from '../features/nesting/runNesting'
 import type { PendingNesting, PendingSave } from '../features/nesting/runNesting'
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
+import type { CSSProperties } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { useAuth } from '../features/auth/useAuth'
 import { getApiErrorMessage } from '../shared/api/errorMessages'
@@ -154,23 +156,36 @@ function Workspace({
     const cancelling = execution?.cancelling ?? false
     const [patternsOpen, setPatternsOpen] = useState(() => window.innerWidth > 700)
     const [inspectorOpen, setInspectorOpen] = useState(() => window.innerWidth > 700)
+    const [panel, setPanel] = useState<'properties' | 'automatic' | 'history'>('properties')
+    const [historyExpanded, setHistoryExpanded] = useState(false)
+    const panelToggle = useRef<HTMLButtonElement>(null)
+    const historyPanel = useHistoryPanel(inspectorOpen && panel === 'history', historyExpanded, surface !== null)
+    const closeCompactPanels = useEffectEvent(() => {
+        if (inspectorOpen && panel === 'history') return
+        setPatternsOpen(false)
+        setInspectorOpen(false)
+    })
     useEffect(() => {
         const compact = window.matchMedia('(max-width: 700px)')
         const closePanels = () => {
-            if (compact.matches) {
-                setPatternsOpen(false)
-                setInspectorOpen(false)
-            }
+            if (compact.matches) closeCompactPanels()
         }
         compact.addEventListener('change', closePanels)
         return () => compact.removeEventListener('change', closePanels)
     }, [])
+    function selectPanel(section: typeof panel) {
+        if (section !== 'history') setHistoryExpanded(false)
+        setPanel(section)
+    }
+    function closeInspector() {
+        setHistoryExpanded(false)
+        setInspectorOpen(false)
+    }
     function openInspector(section: 'properties' | 'automatic' | 'history') {
         if (window.matchMedia('(max-width: 700px)').matches) setPatternsOpen(false)
         setInspectorOpen(true)
-        setPanel(section)
+        selectPanel(section)
     }
-    const [panel, setPanel] = useState<'properties' | 'automatic' | 'history'>('properties')
 
     const pending = useRef(false)
     const [selected, setSelected] = useState<number | null>(null)
@@ -910,6 +925,7 @@ function Workspace({
         <section
             className="nesting-page"
             onKeyDown={(event) => {
+                if (event.defaultPrevented) return
                 const element = event.target instanceof HTMLElement ? event.target : null
                 const action = draftKeyAction(event.key, {
                     adding,
@@ -955,16 +971,17 @@ function Workspace({
                                     !patternsOpen &&
                                     window.matchMedia('(max-width: 700px)').matches
                                 )
-                                    setInspectorOpen(false)
+                                    closeInspector()
                                 setPatternsOpen(!patternsOpen)
                             }}
                         >
                             Лекала
                         </button>
                         <button
+                            ref={panelToggle}
                             aria-expanded={inspectorOpen}
                             onClick={() => {
-                                if (inspectorOpen) setInspectorOpen(false)
+                                if (inspectorOpen) closeInspector()
                                 else openInspector(panel)
                             }}
                         >
@@ -1146,8 +1163,8 @@ function Workspace({
                 )}
             </div>
             {surface && (
-                <div className="nesting-workspace">
-                    <aside hidden={!patternsOpen} aria-label="Лекала проекта">
+                <div className="nesting-workspace" ref={historyPanel.workspaceRef} data-history-layout={historyPanel.layout}>
+                    <aside ref={historyPanel.patternsRef} hidden={!patternsOpen} aria-label="Лекала проекта">
                         <h2>Лекала проекта</h2>
                         <CollectionSearch label="Поиск лекал проекта" value={patternList.search} onChange={patternList.changeSearch} />
                         {!patterns.length && <p>Добавьте лекала на странице проекта.</p>}
@@ -1240,18 +1257,36 @@ function Workspace({
                             if (id === selected) return
                             requestManualTransition(() => {
                                 setSelected(id)
-                                if (id !== null) setPanel('properties')
+                                if (id !== null) selectPanel('properties')
                             })
                         }}
                         onAdd={(x, y, rotation) => void add(x, y, rotation)}
                         onMove={(id, x, y, rotation) => void update(id, x, y, rotation)}
                     />
-                    <aside hidden={!inspectorOpen} aria-label="Свойства раскроя">
+                    {historyPanel.separator && (
+                        <div
+                            className="nesting-history-resize"
+                            role="separator"
+                            tabIndex={0}
+                            aria-label="Ширина панели истории"
+                            aria-orientation="vertical"
+                            aria-controls="nesting-inspector"
+                            {...historyPanel.separator}
+                        />
+                    )}
+                    <aside
+                        id="nesting-inspector"
+                        hidden={!inspectorOpen}
+                        aria-label="Свойства раскроя"
+                        style={historyPanel.layout === 'split'
+                            ? { '--nesting-history-width': `${historyPanel.width}px` } as CSSProperties
+                            : undefined}
+                    >
                         <nav className="nesting-tabs" aria-label="Панель раскроя">
                             <button
                                 type="button"
                                 aria-pressed={panel === 'properties'}
-                                onClick={() => setPanel('properties')}
+                                onClick={() => selectPanel('properties')}
                             >
                                 Свойства
                             </button>
@@ -1259,7 +1294,7 @@ function Workspace({
                                 type="button"
                                 aria-pressed={panel === 'automatic'}
                                 onClick={() => requestManualTransition(() => {
-                                    setPanel('automatic')
+                                    selectPanel('automatic')
                                     setAdding(false)
                                 })}
                             >
@@ -1268,7 +1303,7 @@ function Workspace({
                             <button
                                 type="button"
                                 aria-pressed={panel === 'history'}
-                                onClick={() => requestManualTransition(() => setPanel('history'))}
+                                onClick={() => requestManualTransition(() => selectPanel('history'))}
                             >
                                 История
                             </button>
@@ -1397,11 +1432,24 @@ function Workspace({
                         )}
                         {panel === 'history' && (
                             <NestingHistory
- active={inspectorOpen}
+                                active={inspectorOpen}
                                 request={authorizedRequest}
                                 base={base}
                                 labels={algorithms}
                                 revision={historyRevision}
+                                headingAction={historyPanel.layout === 'compact' ? (
+                                    <button type="button" onClick={() => {
+                                        closeInspector()
+                                        panelToggle.current?.focus()
+                                    }}>Закрыть историю</button>
+                                ) : (
+                                    <button type="button" onClick={() => {
+                                        if (historyExpanded) setHistoryExpanded(false)
+                                        else requestManualTransition(() => setHistoryExpanded(true))
+                                    }}>
+                                        {historyExpanded ? 'Вернуть размер' : 'Развернуть историю'}
+                                    </button>
+                                )}
                             />
                         )}
                         {panel === 'properties' && metrics && (
